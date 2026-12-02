@@ -1,0 +1,16 @@
+header:
+  version: 14
+
+repos:
+  meta-zion:
+    url: https://github.com/soccentric-zion/meta-zion.git
+    branch: develop
+    # Pinned so kas materializes exactly this state instead of force-
+    # resetting the local branch to origin/develop on every run (which
+    # silently discards any local layer commits). Bump alongside pushes;
+    # an unbumped pin silently leaves newer layer commits out of every build.
+    commit: 7176e7b5491d3dccd82ba6746a55e6d214f0b1ca
+    path: meta/meta-zion
+    layers:
+      # the repo root IS the layer (flat layout, no meta/meta-zion nesting)
+      .:
