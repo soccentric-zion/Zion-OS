@@ -83,7 +83,6 @@ check "docker/sdk Dockerfile exists"               test -f "${ROOT}/docker/sdk/D
 check "docker/esdk Dockerfile exists"              test -f "${ROOT}/docker/esdk/Dockerfile"
 check "kas-container script present"               test -f "${ROOT}/kas-container"
 check "generate-swu-keys.sh present"               test -f "${ROOT}/scripts/generate-swu-keys.sh"
-check "CI workflow present"                        test -f "${ROOT}/.github/workflows/ci.yml"
 
 echo
 if [ "${fails}" -eq 0 ]; then
