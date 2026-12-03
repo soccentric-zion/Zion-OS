@@ -16,7 +16,7 @@ repos:
   # the parts still needing board-specific work.
   zion-instrumentation:
     url: https://github.com/soccentric-zion/Zion-Instrumentation.git
-    branch: develop
+    branch: master
     path: meta/zion-instrumentation
     layers:
       yocto:
