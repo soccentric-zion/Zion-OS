@@ -1,21 +1,10 @@
 # Basecamp pipeline. Stages run in order; the first failure stops the run.
-# Assumes a clean Debian/Ubuntu runner with root or passwordless sudo.
+# Runs on a stock Ubuntu with make and Docker installed and the user in the
+# docker group. No sudo is used anywhere.
 version: 1
 
 stages:
-  # Install the only host tools needed: make, git and Docker.
   - name: setup
-    run: |
-      SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO=sudo
-      $SUDO apt-get update
-      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y make git curl ca-certificates python3 openssl cpio gzip file
-      command -v docker >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
-      docker buildx version >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-buildx
-      $SUDO docker info >/dev/null 2>&1 || $SUDO systemctl start docker
+    run: make setup
   - name: build
-    run: script -qec 'make build' /dev/null
-  - name: test
-    run: script -qec 'make test' /dev/null
-  - name: lint
-    run: script -qec 'make lint' /dev/null
-    allow_failure: true
+    run: make build

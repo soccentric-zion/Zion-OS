@@ -83,12 +83,16 @@ KAS_CONTAINER_URL  = https://raw.githubusercontent.com/siemens/kas/refs/tags/$(K
 
 # All KAS operations go through kas-container which handles Docker volume
 # mounts, UID/GID remapping, and build-dir env vars automatically.
+# Hosts without git: let kas-container still find the repo root.
+KAS_NOGIT = $(if $(shell command -v git 2>/dev/null),,PATH="$(CURDIR)/scripts/nogit:$$PATH" KAS_REPO_ROOT=$(CURDIR))
+
 KAS_ENV = \
+	$(KAS_NOGIT) \
 	KAS_CONTAINER_IMAGE=$(KAS_IMAGE) \
 	KAS_BUILD_DIR=$(BUILD_DIR) \
 	DL_DIR=$(DL_DIR) \
 	SSTATE_DIR=$(SSTATE_DIR) \
-	KAS_SSH_DIR=$(HOME)/.ssh
+	$(if $(wildcard $(HOME)/.ssh),KAS_SSH_DIR=$(HOME)/.ssh)
 
 # Containers on the default bridge network copy the host's /etc/resolv.conf.
 # On hosts whose resolver is Tailscale MagicDNS (nameserver 100.100.100.100)
@@ -506,3 +510,20 @@ help: ## Show this help
 	@printf '\n'
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_.\/-]+:.*?## / { printf "    \033[36m%-24s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@printf '\n'
+
+# Host prerequisites. Never uses sudo: Docker must already be installed and
+# the current user must be in the docker group. Everything else (buildx,
+# emulation, toolchains) is fetched through Docker into $$HOME.
+.PHONY: setup docker-install
+setup: docker-install ## Prepare host: Docker access, buildx, emulation (no sudo)
+	@docker buildx version >/dev/null 2>&1 || { \
+		echo "Installing docker buildx plugin into $$HOME/.docker/cli-plugins..."; \
+		mkdir -p "$$HOME/.docker/cli-plugins" && \
+		c=$$(docker create docker/buildx-bin /buildx) && \
+		docker cp "$$c:/buildx" "$$HOME/.docker/cli-plugins/docker-buildx" && \
+		docker rm "$$c" >/dev/null; }
+	@echo "Host is ready."
+
+docker-install: ## Verify Docker is installed and usable without sudo
+	@command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed. Ask an admin to install it and add $$(id -un) to the docker group."; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "ERROR: cannot reach the Docker daemon as $$(id -un). Add this user to the docker group."; exit 1; }

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Used only on hosts without git: kas-container asks for the repo root to
+# decide what to mount. All real git work happens inside the kas container.
+case "$*" in *"rev-parse --show-toplevel"*) echo "$KAS_REPO_ROOT"; exit 0 ;; esac
+exit 127
