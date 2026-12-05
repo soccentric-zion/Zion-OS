@@ -13,10 +13,11 @@ header:
     - kas/repos/meta-openamp.yaml
     - kas/repos/meta-swupdate.yaml
     - kas/repos/meta-zion.yaml
-    - kas/repos/zion-instrumentation.yaml
 
 distro: poky
-target: zion-image
+target:
+  - zion-image-production
+  - zion-image-ivv
 
 local_conf_header:
   base: |

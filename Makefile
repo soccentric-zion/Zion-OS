@@ -12,8 +12,11 @@ ESDK_IMAGE       ?= zion-esdk:latest
 # Pin to a specific kas release — https://github.com/siemens/kas/releases
 KAS_VERSION      ?= 4.5
 
-# Yocto image recipe built by build / sdk / esdk / rebuild-image targets
-IMAGE_TARGET     ?= zion-image
+# Yocto image recipes built by build / sdk / esdk / rebuild-image targets.
+# kas/common.yaml lists the same two as its default targets.
+IMAGE_TARGET     ?= zion-image-production zion-image-ivv
+# Image that `make swu` packages (zion-image-ivv for an IV&V update).
+SWU_IMAGE        ?= zion-image-production
 
 # OTA package version (overridable: make swu SWU_VERSION=1.2.3)
 SWU_VERSION      ?= $(shell date +%Y%m%d%H%M)
@@ -260,13 +263,13 @@ ensure-esdk-image: ## Run esdk-image chain only when image is absent
 ## Build the Yocto image for the selected BOARD (default target)
 build: ensure-image kas-container-script ## Build Yocto SD card image for BOARD
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) build $(KAS_CONFIG)
+	$(KAS_RUN) build $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Clean sstate for the image recipe then rebuild (use after adding packages)
 rebuild-image: ensure-image kas-container-script ## cleansstate image recipe, then rebuild
 	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c cleansstate $(IMAGE_TARGET)"
-	$(KAS_RUN) build $(KAS_CONFIG)
+	$(KAS_RUN) build $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Interactive shell inside the KAS build container
@@ -294,8 +297,7 @@ esdk: ensure-image kas-container-script ## Build extensible SDK     → deploy/e
 ## Usage: make swu   or   make swu SWU_VERSION=1.2.3
 swu: build ## Build .swu OTA package  [SWU_VERSION=YYYYMMDDHHMM]
 	$(eval ROOTFS := $(shell find $(BUILD_DIR)/tmp/deploy/images/$(MACHINE) \
-	    -name "zion-image-$(MACHINE)*.rootfs.ext4" \
-	    -o -name "core-image-full-cmdline-$(MACHINE)*.rootfs.ext4" 2>/dev/null \
+	    -name "$(SWU_IMAGE)-$(MACHINE)*.rootfs.ext4" 2>/dev/null \
 	    | sort -V | tail -1))
 	@test -n "$(ROOTFS)" || \
 	    { echo "ERROR: No .rootfs.ext4 found. Ensure 'ext4' is in IMAGE_FSTYPES."; exit 1; }
@@ -376,22 +378,25 @@ deploy-images: ## Copy .wic artifacts → deploy/images/BOARD/ (+ flash-sdcard.s
 	 test -d "$$src" || { echo "ERROR: No image artifacts at $$src"; exit 1; }; \
 	 echo "Deploying SD card images → $$out (replacing previous copy) ..."; \
 	 rm -rf "$$out"; \
-	 mkdir -p "$$out"; \
-	 find "$$src" -maxdepth 1 \( -type f -o -type l \) \
-	     \( -name "*.wic.bz2" -o -name "*.wic.bmap" -o -name "BOOT*.bin" -o -name "boot.bin" \) \
-	     -exec cp -L {} "$$out/" \;; \
-	 bash "$(CURDIR)/scripts/generate-flash-sdcard.sh" "$$out" "$(BOARD)" "$(DEPLOY_TS)"; \
-	 { printf 'board=%s\n' "$(BOARD)"; \
-	   printf 'machine=%s\n' "$(MACHINE)"; \
-	   printf 'timestamp=%s\n' "$(DEPLOY_TS)"; \
-	   printf 'image=%s\n' "$(IMAGE_TARGET)"; \
-	   printf 'git-commit=%s\n' "$$(git -C $(CURDIR) rev-parse HEAD 2>/dev/null || echo unknown)"; \
-	   printf 'meta-zion-commit=%s\n' "$$(git -C $(ZION_LAYER_DIR) rev-parse HEAD 2>/dev/null || echo unknown)"; \
-	   _kv=$$(find "$$src" -maxdepth 1 -name 'Image--*.bin' | sort | tail -1); \
-	   [ -n "$$_kv" ] && printf 'kernel=%s\n' "$$(basename "$$_kv")"; \
-	 } > "$$out/manifest.txt"; \
-	 echo "  Done: $$out (manifest.txt written)"; \
-	 echo "  Flash: cd $$out && sudo ./flash-sdcard.sh /dev/sdX"
+	 for img in $(IMAGE_TARGET); do \
+	   dir="$$out/$$img"; \
+	   mkdir -p "$$dir"; \
+	   find "$$src" -maxdepth 1 \( -type f -o -type l \) \
+	       \( -name "$$img-$(MACHINE)*.wic.bz2" -o -name "$$img-$(MACHINE)*.wic.bmap" \
+	          -o -name "BOOT*.bin" -o -name "boot.bin" \) \
+	       -exec cp -L {} "$$dir/" \;; \
+	   bash "$(CURDIR)/scripts/generate-flash-sdcard.sh" "$$dir" "$(BOARD)" "$(DEPLOY_TS)"; \
+	   { printf 'board=%s\n' "$(BOARD)"; \
+	     printf 'machine=%s\n' "$(MACHINE)"; \
+	     printf 'timestamp=%s\n' "$(DEPLOY_TS)"; \
+	     printf 'image=%s\n' "$$img"; \
+	     printf 'git-commit=%s\n' "$$(git -C $(CURDIR) rev-parse HEAD 2>/dev/null || echo unknown)"; \
+	     printf 'meta-zion-commit=%s\n' "$$(git -C $(ZION_LAYER_DIR) rev-parse HEAD 2>/dev/null || echo unknown)"; \
+	     _kv=$$(find "$$src" -maxdepth 1 -name 'Image--*.bin' | sort | tail -1); \
+	     [ -n "$$_kv" ] && printf 'kernel=%s\n' "$$(basename "$$_kv")"; \
+	   } > "$$dir/manifest.txt"; \
+	   echo "  Flash: cd $$dir && sudo ./flash-sdcard.sh /dev/sdX"; \
+	 done
 
 ## Copy cross-toolchain SDK installer → deploy/sdk/BOARD/
 deploy-sdk: ## Copy SDK installer   → deploy/sdk/BOARD/
