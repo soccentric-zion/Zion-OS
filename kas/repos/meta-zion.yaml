@@ -9,7 +9,7 @@ repos:
     # resetting the local branch to origin/develop on every run (which
     # silently discards any local layer commits). Bump alongside pushes;
     # an unbumped pin silently leaves newer layer commits out of every build.
-    commit: c1c78773d781128da88802e95d262beec8d420d7
+    commit: 32328622eb1e6451d7defb998f88bae36ab1998c
     path: meta/meta-zion
     layers:
       # the repo root IS the layer (flat layout, no meta/meta-zion nesting)
