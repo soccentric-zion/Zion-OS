@@ -5,11 +5,8 @@ repos:
   meta-zion:
     url: https://github.com/soccentric-zion/meta-zion.git
     branch: master
-    # Pinned so kas materializes exactly this state instead of force-
-    # resetting the local branch to origin/develop on every run (which
-    # silently discards any local layer commits). Bump alongside pushes;
-    # an unbumped pin silently leaves newer layer commits out of every build.
-    commit: 32328622eb1e6451d7defb998f88bae36ab1998c
+    # Follows the tip of master: no commit pin. Push layer commits before
+    # building, or kas will not see them.
     path: meta/meta-zion
     layers:
       # the repo root IS the layer (flat layout, no meta/meta-zion nesting)

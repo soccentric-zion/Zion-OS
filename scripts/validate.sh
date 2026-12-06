@@ -39,8 +39,7 @@ check "kv260 board config exists"                test -f "${ROOT}/kas/boards/kv2
 check "kr260 board config exists"                test -f "${ROOT}/kas/boards/kr260.yaml"
 check "kv260 declares a machine"                 grep -q "^machine:" "${ROOT}/kas/boards/kv260.yaml"
 check "kr260 declares a machine"                 grep -q "^machine:" "${ROOT}/kas/boards/kr260.yaml"
-check "meta-zion kas pin is a full/short SHA"    grep -Eq "commit: [0-9a-f]{7,40}" "${ROOT}/kas/repos/meta-zion.yaml"
-check "meta-zion pin matches local layer HEAD"   bash -c "cd '${ZION}' && head=\$(git rev-parse HEAD) && grep -q \"commit: \${head:0:7}\" '${ROOT}/kas/repos/meta-zion.yaml'"
+check "meta-zion follows master, no commit pin"  bash -c "grep -q 'branch: master' '${ROOT}/kas/repos/meta-zion.yaml' && ! grep -q '^ *commit:' '${ROOT}/kas/repos/meta-zion.yaml'"
 
 # --- image / OTA chain -------------------------------------------------------
 check "image recipe exists"                      test -f "${ZION}/recipes-core/images/zion-image.bb"
