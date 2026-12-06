@@ -60,3 +60,6 @@ sstate/
 # SDK installers staged into Docker build contexts by sdk-image/esdk-image
 docker/sdk/sdk.sh
 docker/esdk/esdk.sh
+
+# Node dependencies (never tracked)
+node_modules/
