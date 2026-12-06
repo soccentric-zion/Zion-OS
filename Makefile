@@ -104,6 +104,12 @@ KAS_ENV = \
 # git-clone any repo. Point the container at a public resolver to work
 # around it; set KAS_DNS= to disable the override.
 KAS_DNS ?= 8.8.8.8
+
+# meta-zion follows master with no commit pin (kas/repos/meta-zion.yaml).
+# Without --update kas sees the local master branch, skips the fetch and
+# silently builds whatever layer commit it cloned first. Set KAS_UPDATE= to
+# build offline from the current checkouts.
+KAS_UPDATE ?= --update
 ifneq ($(strip $(KAS_DNS)),)
 KAS_RUN = $(KAS_ENV) $(KAS_CONTAINER) --docker-args "--dns $(KAS_DNS)"
 else
@@ -182,7 +188,7 @@ sdk-image: ensure-image kas-container-script ## Full chain: SDK build → stage 
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
 	@echo ""
 	@echo "[1/4] Building Yocto SDK (bitbake populate_sdk) ..."
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
 	@echo ""
 	@echo "[2/4] Staging SDK installer into docker/sdk/ ..."
 	@_SDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
@@ -220,7 +226,7 @@ esdk-image: ensure-image kas-container-script ## Full chain: eSDK build → stag
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
 	@echo ""
 	@echo "[1/4] Building Yocto eSDK (bitbake populate_sdk_ext) ..."
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
 	@echo ""
 	@echo "[2/4] Staging eSDK installer into docker/esdk/ ..."
 	@_ESDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
@@ -263,34 +269,34 @@ ensure-esdk-image: ## Run esdk-image chain only when image is absent
 ## Build the Yocto image for the selected BOARD (default target)
 build: ensure-image kas-container-script ## Build Yocto SD card image for BOARD
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) build $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
+	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Clean sstate for the image recipe then rebuild (use after adding packages)
 rebuild-image: ensure-image kas-container-script ## cleansstate image recipe, then rebuild
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c cleansstate $(IMAGE_TARGET)"
-	$(KAS_RUN) build $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c cleansstate $(IMAGE_TARGET)"
+	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Interactive shell inside the KAS build container
 shell: ensure-image kas-container-script ## Interactive kas shell in the build container
-	$(KAS_RUN) shell $(KAS_CONFIG)
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)
 
 test-wiring: ensure-image kas-container-script ## Bitbake-build just WebConfig + Instrumentation (skips the full image)
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake instrumentation"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake instrumentation"
 
 ## Build the cross-toolchain SDK installer and deploy it (no Docker image)
 ## Use 'make sdk-image' to also build the SDK Docker image.
 sdk: ensure-image kas-container-script ## Build cross-toolchain SDK → deploy/sdk/
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
 	@$(MAKE) --no-print-directory deploy-sdk
 
 ## Build the extensible SDK installer and deploy it (no Docker image)
 ## Use 'make esdk-image' to also build the eSDK Docker image.
 esdk: ensure-image kas-container-script ## Build extensible SDK     → deploy/esdk/
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) shell $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
 	@$(MAKE) --no-print-directory deploy-esdk
 
 ## Build a .swu OTA update package from the latest rootfs.ext4 image
