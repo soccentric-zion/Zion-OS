@@ -223,6 +223,7 @@ make check-board [BOARD]   Board config validation (no arg: list all boards)
 make validate [BOARD]      OTA/signing/security invariants (scripts/validate.sh)
 make test-scripts          Tests of the scripts in this repo
 make test-boot [BOARD]     Boot the built image in QEMU and check it
+make test-device-hq [BOARD] Pair the built image, in QEMU, with a real Zion-HQ stack
 
 # Version of the image and of the OTA package (default 0.0.0, a development build):
 make swu ZION_VERSION=1.2.3
@@ -275,6 +276,13 @@ are marked UNRELIABLE. `--debug-mask UNIT` masks a unit in the copy to look past
 a known fault; such a run always fails.
 Exit status: 0 passed, 1 faults found, 2 the test could not run. QEMU has no
 FPGA, camera or RPU firmware, so this does not replace a test on a board.
+
+`make test-device-hq kv260 HQ_DIR=../Zion-HQ` boots the same image next to Zion-HQ's
+production stack (generated secrets, own compose project, removed at the end) and uses
+both only through their web interfaces: claim, pairing with wrong and right codes and
+CAs, telemetry, settings pushed by HQ and forged ones, a backup ordered by HQ, minutes
+without a network, a restart, unpairing. It takes about 15 minutes. The results are in
+`test-boot/<board>-hq/report.json`.
 
 ---
 

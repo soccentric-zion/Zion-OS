@@ -40,7 +40,7 @@ endif
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot release
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot test-device-hq release
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -157,7 +157,7 @@ _ESDK_IMAGE_TAG  := $(lastword  $(subst :, ,$(ESDK_IMAGE)))
         kas-container-script shell test-wiring flash sdk esdk swu \
         deploy-images deploy-sdk deploy-esdk deploy-swu \
         clean clean-build clean-docker clean-all \
-        check-board lint test test-scripts test-boot validate release \
+        check-board lint test test-scripts test-boot test-device-hq validate release \
         completion help
 
 all: build
@@ -522,6 +522,16 @@ TEST_BOOT_ARGS ?=
 test-boot: ## Boot the built image in QEMU, fail on any fault  [IMAGE_DIR=... TEST_BOOT_ARGS=...]
 	@python3 "$(CURDIR)/scripts/test-boot.py" --board "$(BOARD)" --image "$(IMAGE)" \
 	    --image-dir "$(IMAGE_DIR)" --build-dir "$(BUILD_DIR)" --kas-image "$(KAS_IMAGE)" $(TEST_BOOT_ARGS)
+
+# HQ_DIR: a Zion-HQ checkout. TEST_HQ_ARGS: see scripts/test-device-hq.py -h.
+HQ_DIR       ?= $(CURDIR)/../Zion-HQ
+TEST_HQ_ARGS ?=
+
+## Boot the built image in QEMU against a real, throwaway HQ stack
+## Usage: make test-device-hq kv260 [HQ_DIR=../Zion-HQ]
+test-device-hq: ## Pair the built image (in QEMU) with a real HQ stack and use the link  [HQ_DIR=... TEST_HQ_ARGS=...]
+	@python3 "$(CURDIR)/scripts/test-device-hq.py" --board "$(BOARD)" --image "$(IMAGE)" \
+	    --image-dir "$(IMAGE_DIR)" --build-dir "$(BUILD_DIR)" --kas-image "$(KAS_IMAGE)" --hq-dir "$(HQ_DIR)" $(TEST_HQ_ARGS)
 
 ## Static invariants: layer/OTA/signing/security chain lines up
 validate: ## Validate image/OTA/signing/security invariants [BOARD=...]
