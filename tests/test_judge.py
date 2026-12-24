@@ -141,6 +141,17 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual([], judge.from_outside("", {}))        # no data, no verdict
         self.assertNotIn("$6$", str(judge.from_outside(boot, good | {"shadow": shadow.format("$6$x$y")})))
 
+    def test_hardware_missing_in_the_emulator(self):
+        line = "ina260-adc 1-0040: Error configuring the device"
+        def run(msg, board, ident="kernel"):
+            j = judge.Judge(judge.Report(healthy() | {"journal": self.add_journal(entry(msg, prio=3, ident=ident))}), board=board)
+            failed = "journal.no_errors" in [c.name for c in j.run() if not c.ok]
+            return failed, any("power sensor not in the emulator: check on a board" in n for n in j.notes)
+        self.assertEqual((False, True), run(line, "kr260"))
+        for other in ((line, "kv260"), (line.replace("0040", "0041"), "kr260"), (line.replace("1-", "2-"), "kr260"),
+                      (line + " again", "kr260"), ("ina260-adc 1-0040: probe failed", "kr260"), (line, "kr260", "myapp")):
+            self.assertEqual((True, False), run(*other), other)
+
     def test_time_spans(self):
         for text, want in (("45.6s", 45.6), ("1min 511ms", 60.511), ("2min 14.0s", 134), ("900ms", 0.9), ("", None)):
             self.assertEqual(want, judge.seconds(text))

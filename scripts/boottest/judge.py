@@ -25,6 +25,12 @@ ALLOWED_ERRORS = [
     (r"^kernel$", r"^macb .*GEM doesn't support hardware ptp", "QEMU's Ethernet controller has no time stamp unit"),
 ]
 
+# Hardware that a board has and its emulation lacks: (board, identifier, whole
+# line, what to check on a board). Not a fault, but printed as a note.
+NOT_EMULATED = [
+    ("kr260", "kernel", "ina260-adc 1-0040: Error configuring the device", "power sensor not in the emulator: check on a board"),
+]
+
 # Listening sockets: (protocol, port, unit, loopback only).
 LISTENERS = [
     ("tcp", 80, "webconfigd.service", False),
@@ -461,6 +467,10 @@ class Judge:
             ident = e.get("SYSLOG_IDENTIFIER") or "?"
             msg = e["MESSAGE"].strip()
             if any(re.search(i, ident) and re.search(m, msg) for i, m, _ in ALLOWED_ERRORS):
+                continue
+            if missing := next((why for b, i, line, why in NOT_EMULATED if (b, i, line) == (self.board, ident, msg)), None):
+                if missing not in self.notes:
+                    self.notes.append(missing)
                 continue
             kinds[f"{ident}: {re.sub(chr(92) + 'd+', '#', msg)[:140]}"] += 1
         self.add("journal.no_errors", not kinds,
