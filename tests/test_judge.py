@@ -125,6 +125,22 @@ class JudgeTest(unittest.TestCase):
         self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket disabled disabled\n"}))
         self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket enabled disabled\n"}, image="ivv"))
 
+    def test_judging_from_outside(self):
+        shadow = "root:{}:19000:0:99999:7:::\ndaemon:*:19000:0:99999:7:::\n"
+        parts = {4: (0, 2 << 30), 5: (2 << 30, 30 << 30)}
+        good = {"size": 32 << 30, "table": "gpt", "parts": parts, "shadow": shadow.format("*"), "sockets": "/1/040755/0/0/dbus.socket//\n",
+                "labels": {1: ["boot"], 2: ["rootfs-a"], 3: ["rootfs-b", ""], 4: ["pst"], 5: ["home"]}}
+        boot = "Welcome to Zion OS\n[\x1b[0;32m  OK  \x1b[0m] Reached target \x1b[0;1;39mMulti-User System\x1b[0m.\n"
+        bad = lambda *a: {c.name for c in judge.from_outside(*a) if not c.ok}
+        self.assertEqual(set(), bad(boot, good))
+        self.assertEqual({"disk.gpt", "disk.p4", "disk.p5", "home.partition_grown", "ports.no_ssh", "access.no_passwords",
+                          "system.failed_units", "image.product_names"},
+                         bad(boot + "[\x1b[0;1;31mFAILED\x1b[0m] Failed to start \x1b[0;1;39mArches istate\x1b[0m.\n",
+                             good | {"table": "dos", "labels": good["labels"] | {4: ["home"], 5: []}, "sockets": "sshd.socket",
+                                     "shadow": shadow.format("$6$x$y")}))
+        self.assertEqual([], judge.from_outside("", {}))        # no data, no verdict
+        self.assertNotIn("$6$", str(judge.from_outside(boot, good | {"shadow": shadow.format("$6$x$y")})))
+
     def test_time_spans(self):
         for text, want in (("45.6s", 45.6), ("1min 511ms", 60.511), ("2min 14.0s", 134), ("900ms", 0.9), ("", None)):
             self.assertEqual(want, judge.seconds(text))

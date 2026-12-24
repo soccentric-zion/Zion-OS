@@ -268,6 +268,11 @@ make test-boot TEST_BOOT_ARGS="--reboot 2 --slot-switch --power-cut 2"
 | `--power-cut N` | N power cuts during boot; the next boot must be healthy |
 
 The results are in `test-boot/<board>/report.json` and `report.xml` (JUnit).
+The raw data of each boot is in `boot-<name>/report-<n>/` next to them. A run that
+has to stop early (log flood, no report in time) is judged from the console and
+the disk as far as that goes. Boot times measured while the host is overloaded
+are marked UNRELIABLE. `--debug-mask UNIT` masks a unit in the copy to look past
+a known fault; such a run always fails.
 Exit status: 0 passed, 1 faults found, 2 the test could not run. QEMU has no
 FPGA, camera or RPU firmware, so this does not replace a test on a board.
 

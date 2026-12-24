@@ -523,6 +523,46 @@ class Judge:
                  + (f": {why}" if why else ""), "G10")
 
 
+def from_outside(console, disk, image="production"):
+    """What can be judged without the device's own report: from the console text
+    and from the disk after the run was stopped (Lab.look_at_disk). Same check
+    names as in Judge. Nothing is judged from data that is missing."""
+    out = []
+    def add(name, ok, reason, gap=""):
+        out.append(Check(name, bool(ok), "" if ok else reason, gap))
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", console)
+    failed = sorted(set(re.findall(r"\[FAILED\] Failed to start (.+?)\.?\s*$", text, re.M)))
+    if "systemd[1]:" in text or "Welcome to" in text:
+        add("system.failed_units", not failed, "failed on the console: " + "; ".join(failed))
+        names = sorted(set(re.findall(r"\b(?:Arches|Acadia\w*|Orin)\b", text)))
+        add("image.product_names", not names, "other product names on the console: " + ", ".join(names), "G38")
+    if disk.get("table"):
+        add("disk.gpt", disk["table"] == "gpt", f"partition table is '{disk['table']}', not GPT", "G01")
+        for num, name in ((1, "boot"), (2, "rootfs-a"), (3, "rootfs-b"), (4, "pst"), (5, "home")):
+            got = disk["labels"].get(num, ())
+            add(f"disk.p{num}", name in got, f"partition {num} is '{next(filter(None, got), 'missing')}', not '{name}'",
+                "G01" if name == "pst" else "")
+        num = next((n for n, l in disk["labels"].items() if "home" in l), None)
+        if num and re.search(r"Reached target .*Multi-User|Finished .*(Initialise|grow) /home", text):     # grown by then
+            start, size = disk["parts"][num]
+            free = disk["size"] - start
+            add("home.partition_grown", size >= free - 64 * MIB,
+                f"/home partition is {size // MIB} MiB, but the card has room for {free // MIB} MiB", "G05")
+    if image != "ivv":
+        why = []
+        if re.search(r"Listening on .*(sshd\.socket|OpenSSH|SSH)", text):
+            why.append("sshd.socket was opened during the boot")
+        if "sshd.socket" in disk.get("sockets", ""):
+            why.append("sshd.socket is enabled")
+        if disk.get("sockets") or why:
+            add("ports.no_ssh", not why, "SSH must be off until it is enabled in the settings: " + "; ".join(why), "G29")
+    accounts = dict(l.split(":")[:2] for l in disk.get("shadow", "").splitlines() if l.count(":") >= 7)
+    if accounts:
+        usable = sorted(u for u, h in accounts.items() if not h.startswith(("*", "!")) and not (image == "ivv" and u == "zion"))
+        add("access.no_passwords", not usable, "accounts with a usable password: " + ", ".join(usable), "G29")
+    return out
+
+
 def same_device(first, later, hostname):
     """Checks that a later boot is still the same, claimed, configured device."""
     out = []

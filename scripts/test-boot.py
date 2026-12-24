@@ -29,6 +29,7 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -308,12 +309,22 @@ class Lab:
         proc = subprocess.Popen(self.docker("python3", *self.qemu_args(), name=self.name, stdin=True),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         res = {"label": label, "console": str(log_path), "report": None, "root": None, "error": None, "probes": None, "flood": False}
+        # In a thread, so that the console is still read: the device would stand
+        # still once the pipe is full, and a flood would go unseen.
+        op, op_errors = None, []
+        def operate(console):
+            try:
+                res["probes"] = self.operator(actions, console)
+            except Exception as e:
+                op_errors.append(e)
         buf, kernel, reported, loops = b"", None, None, 0
         loads = [os.getloadavg()[0]]
         try:
             with open(log_path, "wb", 0) as log:
                 while True:
                     now = time.monotonic()
+                    if op_errors:
+                        raise op_errors[0]
                     if now - t0 > 5 * len(loads):
                         loads.append(os.getloadavg()[0])
                     if cut_after is not None and kernel and now - kernel >= cut_after:
@@ -342,8 +353,9 @@ class Lab:
                         return res
                     if not kernel and b"Starting kernel" in buf:
                         kernel = now
-                    if res["probes"] is None and READY.search(buf):
-                        res["probes"] = self.operator(actions, buf)
+                    if op is None and READY.search(buf):
+                        op = threading.Thread(target=operate, args=(buf,), daemon=True)
+                        op.start()
                     if not reported and (m := MARKER.search(buf)):
                         reported = now
                         res["report"], res["root"] = int(m[1]), m[2].decode()
@@ -355,6 +367,8 @@ class Lab:
         finally:
             self.kill()
             proc.wait()
+            if op:
+                op.join(30)
             res["host"] = {"cpus": os.cpu_count(), "load_mean": round(sum(loads) / len(loads), 1), "load_max": round(max(loads), 1)}
             res["seconds"] = round(time.monotonic() - t0, 1)
             res["kernel_seconds"] = round(time.monotonic() - kernel, 1) if kernel else None
@@ -377,12 +391,43 @@ class Lab:
         self.debugfs(img, where, [f"rdump /zion-boottest/report-{res['report']} /w/{out.name}"])
         (self.work / "part.img").unlink(missing_ok=True)
         files = [f for f in out.rglob("*") if f.is_file()]
+        if not files and res["error"]:
+            return None, part
         if not files:
             raise TestError("the report could not be read back from the scratch disk")
         probes = {f.name: f.read_text(errors="replace") for f in files} | (res["probes"] or {})
         for name, text in (res["probes"] or {}).items():     # what the operator saw, next to what the device saw
             (out / f"report-{res['report']}" / name).write_text(text)
         return judge.Report(probes), part
+
+    def look_at_disk(self, root_part):
+        """Facts from the disk of a run that was stopped, for judge.from_outside."""
+        parts = partitions(self.disk)
+        facts = {"size": self.disk.stat().st_size, "parts": parts, "labels": {}}
+        with open(self.disk, "rb") as f:
+            f.seek(SECTOR)
+            hdr = f.read(SECTOR)
+            facts["table"] = "gpt" if hdr[:8] == b"EFI PART" else "dos"
+            for num, (start, _) in parts.items():
+                names = []
+                if facts["table"] == "gpt":
+                    lba, _, size = struct.unpack_from("<QII", hdr, 72)
+                    f.seek(lba * SECTOR + (num - 1) * size + 56)
+                    names.append(f.read(72).decode("utf-16-le", "replace").rstrip("\0"))
+                f.seek(start)
+                block = f.read(2048)
+                if block[1080:1082] == b"\x53\xef":
+                    names.append(block[1144:1160].rstrip(b"\0").decode(errors="replace"))
+                elif block[82:87] == b"FAT32":
+                    names.append(block[71:82].decode(errors="replace").strip().lower())
+                facts["labels"][num] = names
+        img = self.work / "part.img"
+        copy_sparse(self.disk, img, parts[root_part][0], size=parts[root_part][1])
+        self.tool("e2fsck", "-fy", f"/w/{img.name}", ok=(0, 1, 2))
+        facts["shadow"] = self.debugfs(img.name, None, ["cat /etc/shadow"])
+        facts["sockets"] = self.debugfs(img.name, None, ["ls -p /etc/systemd/system/sockets.target.wants"])
+        img.unlink()
+        return facts
 
     def fsck(self):
         """Offline check of the filesystems after a clean shutdown."""
@@ -418,7 +463,7 @@ class Run:
         res = lab.boot(label, actions)
         checks = [judge.Check("boot.completes", not res["error"], res["error"] or "", "")]
         report = None
-        report, part = (None, None) if res["flood"] else lab.collect(res, root_part)
+        report, part = lab.collect(res, root_part)
         host = res["host"]
         # Half of the CPUs are usually the second threads of the other half.
         busy = host["load_mean"] > host["cpus"] / 2
@@ -444,6 +489,14 @@ class Run:
                                           "the healthy new slot was not confirmed within 150 s", ""))
             if not res["error"]:
                 checks += lab.fsck()
+        if res["error"]:
+            # Stopped early: the rest of what is wrong must not hide behind that.
+            known = {c.name for c in checks}
+            with open(res["console"], errors="replace") as f:
+                console = f.read()
+            checks += [c for c in judge.from_outside(console, lab.look_at_disk(root_part), a.image.rsplit("-", 1)[-1])
+                       if c.name not in known]
+            notes.append("stopped early: judged from the console, the disk and the part of the report that was written")
         self.boots.append({"name": label, "title": title, "seconds": res["seconds"],
                            "console": res["console"], "raw": str(lab.work / f"boot-{label}/report-{res['report']}") if report else "", "host": host,
                            "timings_reliable": not busy, "notes": notes, "checks": checks})
