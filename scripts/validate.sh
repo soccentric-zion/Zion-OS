@@ -11,8 +11,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ZION="${ROOT}/meta/meta-zion"
+# ZION_LAYER can point at another meta-zion checkout (e.g. ../meta-zion).
+ZION="${ZION_LAYER:-${ROOT}/meta/meta-zion}"
 BOARD="${1:-}"
+
+if [ ! -f "${ZION}/conf/layer.conf" ]; then
+    echo "ERROR: meta-zion not found at ${ZION} — run 'make build' once (kas clones it)" >&2
+    exit 1
+fi
 
 fails=0
 check() {
@@ -31,7 +37,7 @@ echo "== Zion-OS validation ${BOARD:+(${BOARD})} =="
 # --- layer integrity ---------------------------------------------------------
 check "layer.conf has BBFILE_COLLECTIONS"        grep -q "BBFILE_COLLECTIONS += \"meta-zion\"" "${ZION}/conf/layer.conf"
 check "LAYERSERIES_COMPAT set"                   grep -q "LAYERSERIES_COMPAT_meta-zion" "${ZION}/conf/layer.conf"
-check "layer registered in kas meta-zion.yaml"   grep -q "meta-zion" "${ROOT}/kas/common.yaml"
+check "layer registered in kas meta-zion.yaml"   grep -q "kas/repos/meta-zion.yaml" "${ROOT}/kas/common.yaml"
 
 # --- kas / board config ------------------------------------------------------
 check "kas common.yaml exists"                   test -f "${ROOT}/kas/common.yaml"
@@ -41,6 +47,12 @@ check "kv260 declares a machine"                 grep -q "^machine:" "${ROOT}/ka
 check "kr260 declares a machine"                 grep -q "^machine:" "${ROOT}/kas/boards/kr260.yaml"
 check "meta-zion follows master, no commit pin"  bash -c "grep -q 'branch: master' '${ROOT}/kas/repos/meta-zion.yaml' && ! grep -q '^ *commit:' '${ROOT}/kas/repos/meta-zion.yaml'"
 
+for f in "${ROOT}"/kas/repos/*.yaml; do
+    name="$(basename "$f" .yaml)"
+    [ "$name" = "meta-zion" ] || \
+        check "${name} is pinned to a commit"    grep -Eq '^ *commit: [0-9a-f]{40}' "$f"
+done
+
 # --- image / OTA chain -------------------------------------------------------
 check "image recipe exists"                      test -f "${ZION}/recipes-core/images/zion-image.bb"
 check "A/B wks has rootfs-a + rootfs-b"          bash -c "grep -q 'rootfs-a' '${ZION}/wic/sdimage-zynqmp.wks' && grep -q 'rootfs-b' '${ZION}/wic/sdimage-zynqmp.wks'"
@@ -48,6 +60,8 @@ check "wks has persistent home partition"        grep -q "label=home" "${ZION}/w
 check "sw-description exists"                    test -f "${ZION}/swupdate/sw-description"
 check "sw-description targets inactive slot"     grep -q "swupdate-inactive" "${ZION}/swupdate/sw-description"
 check "sw-description includes kernel+dtb"       bash -c "grep -q '@@KERNEL@@' '${ZION}/swupdate/sw-description' && grep -q '@@DTB@@' '${ZION}/swupdate/sw-description'"
+check "sw-description has a sha256 per artifact" bash -c "[ \$(grep -c '^ *filename *=' '${ZION}/swupdate/sw-description') -eq \$(grep -c '^ *sha256 *=' '${ZION}/swupdate/sw-description') ]"
+check "pre-install leaves /boot writable"        bash -c "! grep -q '^mount.*remount,ro /boot' '${ZION}/swupdate/pre-install.sh'"
 check "pre/post-install scripts exist"           bash -c "test -f '${ZION}/swupdate/pre-install.sh' && test -f '${ZION}/swupdate/post-install.sh'"
 check "boot.cmd.zion has slot marker logic"      bash -c "grep -q 'slot_b' '${ZION}/recipes-bsp/u-boot/u-boot-xlnx-scr/boot.cmd.zion' && grep -q 'upgrade_pending' '${ZION}/recipes-bsp/u-boot/u-boot-xlnx-scr/boot.cmd.zion'"
 check "boot.cmd.zion enforces boot counter"      grep -q "bootcount" "${ZION}/recipes-bsp/u-boot/u-boot-xlnx-scr/boot.cmd.zion"
@@ -65,10 +79,13 @@ check "kernel fragment has CONFIG_ lines"         grep -q "^CONFIG_" "${ZION}/re
 
 # --- swupdate signing --------------------------------------------------------
 check "SIGNED_IMAGES enabled in swupdate bbappend" grep -q "CONFIG_SIGNED_IMAGES=y" "${ZION}/recipes-support/swupdate/files/zion-signing.cfg"
+check "swupdate signature algorithm selected"      grep -q "^CONFIG_SIGALG_RAWRSA=y" "${ZION}/recipes-support/swupdate/files/zion-signing.cfg"
+check "swupdate has systemd notify support"        grep -q "^CONFIG_SYSTEMD=y" "${ZION}/recipes-support/swupdate/files/zion-signing.cfg"
+check "/etc/hwrevision is installed"               grep -q "sysconfdir}/hwrevision" "${ZION}/recipes-swupdate/zion-swupdate-config/zion-swupdate-config.bb"
 check "swupdate-start validates public key"        grep -q "openssl pkey -pubin" "${ZION}/recipes-swupdate/zion-swupdate-config/files/swupdate-start.sh"
 check "committed public key parses as PEM pub"     bash -c "openssl pkey -pubin -in '${ZION}/recipes-swupdate/zion-swupdate-config/files/swupdate-public.pem' -noout"
 check "private key (if present) is outside recipes" bash -c "[ ! -e '${ZION}/recipes-swupdate/zion-swupdate-config/files/swupdate-private.pem' ]"
-check "Makefile signs when private key exists"     grep -q "swupdate-private.pem" "${ROOT}/Makefile"
+check "pack-swu.sh signs when private key exists"  grep -q "swupdate-private.pem" "${ROOT}/scripts/pack-swu.sh"
 
 # --- security invariants ------------------------------------------------------
 check "image does not set a root password"        bash -c "! grep -Eq 'passwd[ -]root|root:.*\$\$' \"${ZION}/recipes-core/images/zion-image.bb\""

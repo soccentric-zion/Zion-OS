@@ -10,10 +10,10 @@ installers, and a signed `.swu` OTA package.
 
 **Build status:** the complete image build is verified —
 `make image kv260` / `make image kr260` produce flashable images
-(`deploy/images/<board>/`, with `.wic.bz2`, `.wic.bmap`, a
+(`deploy/images/<board>/<image>/`, with `.wic.bz2`, `.wic.bmap`, a
 self-contained flash script and a build manifest), `make swu` produces the
 signed OTA package, and `make validate` checks the OTA/signing/security
-chain in CI (`.github/workflows/ci.yml`). Boot/OTA behavior on real silicon
+chain. Boot/OTA behavior on real silicon
 still requires a staged hardware test, but every build-stage artifact path
 is exercised by the build itself.
 
@@ -35,7 +35,7 @@ is exercised by the build itself.
 | 12 | SD flashing with bmaptool | Implemented | `make flash`, per-deploy flash script |
 | 13 | KV260/KR260 hardware enablement (VCU, GPU, FPGA overlays, RPU/OpenAMP, sensors, CAN, NVMe, TRNG) | Implemented | kernel fragment + image recipes |
 | 14 | QSPI boot-firmware A/B update on device | Implemented | `xmutil updateboot` (BOOT.BIN in /boot) |
-| 15 | CI builds both boards + exports artifacts | Implemented | `.github/workflows/ci.yml` |
+| 15 | CI pipeline (KV260 image build) | Implemented | `.basecamp.yml` |
 
 Board boot, SD flash, OTA rollback and recovery are hardware-verified
 procedures documented below; they require a physical board by definition.
@@ -43,9 +43,9 @@ procedures documented below; they require a physical board by definition.
 ## Tests and Commands
 
 ```bash
-make lint          # Makefile + kas YAML sanity
+make lint          # Makefile, kas YAML and shell script sanity
 make test          # host prerequisites (docker, curl, openssl, ...)
-make check-board   # board config validation (kv260, kr260)
+make check-board   # list boards; add a name to validate it
 make validate      # OTA/signing/security invariants (scripts/validate.sh)
 
 make kas-image
@@ -117,7 +117,7 @@ SD/QSPI → FSBL (First Stage Boot Loader)
         → PMU Firmware
         → ATF (Arm Trusted Firmware / TF-A)
         → U-Boot
-        → Linux (Image + zynqmp-smk-k26-revA-sck-kr-g-revB.dtb)
+        → Linux (Image + system.dtb)
         → systemd → Zion-HAL, Zion-Client
 ```
 
@@ -169,14 +169,15 @@ make kas-image
 make image
 
 # Build artifacts land in:
-#   deploy/images/kv260/  ← .wic.bz2 + .wic.bmap + flash-sdcard.sh
+#   deploy/images/kv260/zion-image-production/  ← .wic.bz2 + .wic.bmap + flash-sdcard.sh
+#   deploy/images/kv260/zion-image-ivv/         ← same, plus Zion-Client
 ```
 
 Each deploy folder includes an auto-generated, self-contained SD flasher —
 use it on any host that has an SD card, no repo needed:
 
 ```bash
-cd deploy/images/<BOARD> && sudo ./flash-sdcard.sh /dev/sdX
+cd deploy/images/<BOARD>/<IMAGE> && sudo ./flash-sdcard.sh /dev/sdX
 ```
 
 Tab completion (optional):
@@ -212,7 +213,7 @@ make swu                   Build .swu OTA package       → deploy/swu/
 make flash  kv260 DEVICE=/dev/sdX   Flash image to SD card
 
 # Validation / CI gates:
-make lint                  Makefile + kas YAML sanity
+make lint                  Makefile, kas YAML and shell script sanity
 make test                  Host prerequisite check (docker, curl, openssl, ...)
 make check-board [BOARD]   Board config validation (no arg: list all boards)
 make validate [BOARD]      OTA/signing/security invariants (scripts/validate.sh)
@@ -248,16 +249,21 @@ make swu
 The `.swu` contains:
 - `rootfs.ext4.gz` — compressed root filesystem for the inactive slot
 - `Image` — kernel
-- `zynqmp-smk-k26-revA-sck-kr-g-revB.dtb` — device tree blob
-- `sw-description` — swupdate manifest (see `meta/meta-zion/swupdate/sw-description`)
+- `system.dtb` — device tree blob
+- `sw-description` — swupdate manifest with a sha256 per artifact (see `meta/meta-zion/swupdate/sw-description`)
 
-**Signing:** If `meta/meta-zion/swupdate/keys/swupdate-private.pem` is present, the `.swu` is RSA-4096 signed. Generate keys with `scripts/generate-swu-keys.sh`.
+**Signing:** If `meta/meta-zion/swupdate/keys/swupdate-private.pem` is present, the `.swu` is RSA-4096 signed. Devices only accept packages signed with the key
+whose public half is in their image; without the private key `make swu` warns and
+packs an unsigned `.swu` that devices reject. Put the existing private key there, or
+generate a new pair with `scripts/generate-swu-keys.sh`. After generating, commit the
+new public key to `meta-zion` and push it, then rebuild and reflash: devices already
+in the field keep trusting the old key.
 
 The `.swu` deploy directory also ships an auto-generated `install-ota.sh` helper:
 
 ```bash
 cd deploy/swu/<BOARD>
-./install-ota.sh --serve          # host the .swu over HTTP (web UI or curl)
+./install-ota.sh --serve          # host the .swu over HTTP for curl
 ./install-ota.sh --device <ip>    # scp to a running device + install via SSH
 ./install-ota.sh --copy <dir>     # copy onto a mounted SD/USB stick
 ```
@@ -265,18 +271,16 @@ cd deploy/swu/<BOARD>
 **Apply OTA on device:**
 
 ```bash
-# via swupdate web UI (port 8080) or CLI:
-swupdate -i /path/to/kv260-<version>.swu
+# from the Zion OTA desktop app, or on the device:
+sudo swupdate-client -v /path/to/kv260-<version>.swu
 ```
 
-**After the update:** the device reboots into the new slot. On every boot
-`boot.cmd.zion` (U-Boot) counts unconfirmed boots against the rollback
-limit (3). The health check (`swupdate-bootcheck.service`) verifies the
-slot is healthy and confirms it by writing `/boot/boot_ok` + clearing the
-U-Boot env flag (`bootcount-reset.service` via `fw_setenv`, stored in the
-redundant QSPI "U-Boot storage variables" partitions). If the new slot
-fails 3 consecutive boots — or the kernel never reaches userspace —
-U-Boot clears the slot marker and boots the previous slot automatically.
+**After the update:** reboot the device (the update does not reboot it), then
+confirm the new slot from the Zion OTA app, which writes `/boot/boot_ok`. Until
+then `boot.cmd.zion` (U-Boot) and `boot-watchdog.service` count unconfirmed
+boots, and the device returns to the previous slot when the limit (3) is
+reached. `swupdate-bootcheck.service` only checks that the kernel and DTB are
+intact: it rolls back if they are not, but never confirms a slot by itself.
 
 ## QSPI Boot Firmware Update (on device)
 
@@ -293,10 +297,8 @@ sudo xmutil updateboot        # writes BOOT.BIN to the inactive QSPI slot
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push/PR:
-- `static` — `make lint`, `make test`, `make check-board`, `make validate`
-- `build` (matrix kv260/kr260) — full image + signed `.swu` builds on the
-  self-hosted `yocto` runner, artifacts uploaded per commit.
+`.basecamp.yml` runs `make setup` and `make build` (default board, KV260). It does
+not run the static checks: run `make lint`, `make test` and `make validate` locally.
 
 ---
 
@@ -311,7 +313,7 @@ Alternatively, every image deploy folder contains a standalone flasher that
 works without this repo (bmaptool when available, dd fallback):
 
 ```bash
-cd deploy/images/kr260
+cd deploy/images/kr260/zion-image-production
 sudo ./flash-sdcard.sh            # lists candidate devices
 sudo ./flash-sdcard.sh /dev/sdX   # confirm, then flash
 ```
@@ -329,7 +331,8 @@ lsblk -d -o NAME,SIZE,MODEL
 ### Initial SD card setup
 
 1. Build the image: `make image kv260`
-2. Flash: `make flash kv260 DEVICE=/dev/sdX`
+2. Flash: `make flash kv260 DEVICE=/dev/sdX` (writes `zion-image-production`;
+   add `FLASH_IMAGE=zion-image-ivv` for the IV&V image)
 3. Insert the SD card into the KV260 microSD slot.
 4. Power on. KV260 always boots from its factory QSPI boot firmware
    (Image A → FSBL → PMU FW → ATF → U-Boot); U-Boot then finds
@@ -354,7 +357,7 @@ Vitis/PetaLinux. Rootfs A/B and the data partition remain on eMMC or SD.
 
 1. Connect JTAG via the KV260 JTAG/USB port and use `xsct`/`program_flash`
    to reprogram the QSPI boot firmware (Image A) with a known-good BOOT.BIN
-   (deployed to `deploy/images/<board>/BOOT-k26-smk-kv-sdt.bin`).
+   (deployed to `deploy/images/<board>/<image>/BOOT-k26-smk-kv-sdt.bin`).
 2. If the QSPI boot firmware still runs but the SD contents are bad:
    re-flash the SD card from any host with the per-deploy
    `flash-sdcard.sh`, or boot U-Boot over JTAG and `tftpboot` a rescue
@@ -402,7 +405,7 @@ against the exact sysroot the image was built with.
 | `meta-xilinx-tools` | Xilinx/meta-xilinx-tools (rel-v2025.2)    | bootgen, XSCT, Vitis integration     |
 | `meta-kria`         | Xilinx/meta-kria (rel-v2025.2)            | Kria SOM + KV260 & KR260 machine configs     |
 | `meta-swupdate`     | sbabic/meta-swupdate (scarthgap)          | swupdate OTA framework               |
-| `meta-zion`         | soccentric-zion/meta-zion (rel-v2025.2)    | Zion image, HAL, Client, swu config  |
+| `meta-zion`         | soccentric-zion/meta-zion (master)         | Zion image, HAL, Client, swu config  |
 
 ---
 
@@ -414,13 +417,13 @@ against the exact sysroot the image was built with.
 header:
   version: 14
   includes:
-    - ../common.yaml
+    - kas/common.yaml
 
 machine: <yocto-machine-name>    # from meta-kria or meta-xilinx-core
 
 local_conf_header:
   wks: |
-    WKS_FILE = "sdimage-zynqmp.wks"
+    WKS_FILES = "sdimage-zynqmp.wks xilinx-default-sd.wks"
 ```
 
 2. Verify the machine name exists in `meta-kria` or `meta-xilinx-core`.

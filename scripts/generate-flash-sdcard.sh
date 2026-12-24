@@ -3,7 +3,7 @@
 # image deploy directory.
 #
 # Called automatically by `make deploy-images` right after the .wic.bz2 /
-# .wic.bmap artifacts are copied, so every deploy/images/BOARD_TS/ folder
+# .wic.bmap artifacts are copied, so every deploy/images/BOARD/IMAGE/ folder
 # ships with its own flash script and stays usable on any host without the
 # Zion-OS repo.
 #
@@ -97,8 +97,11 @@ fi
 mnt="$(lsblk -rno MOUNTPOINT "$DEVICE" 2>/dev/null | sed '/^$/d' | tr '\n' ' ' || true)"
 [ -z "$mnt" ] || die "'$DEVICE' has mounted partitions ($mnt) — unmount first."
 
-dev_bytes="$(lsblk -bno SIZE "$DEVICE")"
-img_bytes="$(du -b --apparent-size "$WIC" | cut -f1)"
+dev_bytes="$(lsblk -dbno SIZE "$DEVICE")"
+# Uncompressed size from the bmap; without one, the compressed size is a lower bound.
+img_bytes=""
+[ -z "$BMAP" ] || img_bytes="$(sed -n 's|.*<ImageSize> *\([0-9]*\) *</ImageSize>.*|\1|p' "$BMAP")"
+[ -n "$img_bytes" ] || img_bytes="$(du -b --apparent-size "$WIC" | cut -f1)"
 if [ "${dev_bytes:-0}" -lt "$img_bytes" ]; then
     die "device is smaller than the image ($(numfmt --to=iec "$dev_bytes" 2>/dev/null || echo "$dev_bytes") < $(numfmt --to=iec "$img_bytes" 2>/dev/null || echo "$img_bytes"))."
 fi

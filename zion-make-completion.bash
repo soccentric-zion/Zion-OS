@@ -26,7 +26,7 @@ _zion_make_boards() {
 }
 
 # Targets that accept a board name as the next positional argument
-_zion_board_targets="image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash"
+_zion_board_targets="image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring"
 
 # ---------------------------------------------------------------------------
 # Main completion function
@@ -42,7 +42,7 @@ _zion_make() {
         kas-image ensure-image ensure-sdk-image ensure-esdk-image
         shell flash swu
         deploy-images deploy-sdk deploy-esdk deploy-swu
-        check-board lint test validate
+        check-board lint test validate test-wiring
         clean clean-build clean-docker clean-all
         completion help
     "

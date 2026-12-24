@@ -17,9 +17,13 @@ KAS_VERSION      ?= 4.5
 IMAGE_TARGET     ?= zion-image-production zion-image-ivv
 # Image that `make swu` packages (zion-image-ivv for an IV&V update).
 SWU_IMAGE        ?= zion-image-production
+# Image that `make flash` writes to the SD card.
+FLASH_IMAGE      ?= zion-image-production
 
 # OTA package version (overridable: make swu SWU_VERSION=1.2.3)
 SWU_VERSION      ?= $(shell date +%Y%m%d%H%M)
+# Evaluate the timestamp once: a minute rollover must not change the file name.
+SWU_VERSION      := $(SWU_VERSION)
 
 # --- Positional board argument -----------------------------------------------
 # The board name is typed directly after the target — no BOARD= needed:
@@ -29,7 +33,7 @@ SWU_VERSION      ?= $(shell date +%Y%m%d%H%M)
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -46,6 +50,8 @@ endif
 # --- Board -------------------------------------------------------------------
 # Select target board — must match a file in kas/boards/<BOARD>.yaml
 # Boards: kv260 (default), kr260
+# (_BOARD_GIVEN stays empty when no board was named: check-board then lists all)
+_BOARD_GIVEN     := $(BOARD)
 BOARD            ?= kv260
 KAS_CONFIG       := kas/boards/$(BOARD).yaml
 
@@ -67,9 +73,17 @@ DEPLOY_DIR       ?= $(CURDIR)/deploy
 
 # Root of the locally committed meta-zion layer. kas pulls the layer from
 # soccentric-zion/meta-zion into meta/meta-zion/ — the repository root IS the
-# OE layer (conf/, recipes-*/, wic/, swupdate/), which is where the swupdate/,#
+# OE layer (conf/, recipes-*/, wic/, swupdate/), which is where the swupdate/,
 # wic/ etc. content used by the swu target lives.
 ZION_LAYER_DIR   := meta/meta-zion
+
+# bitbake output for the selected machine
+IMAGES_DIR        = $(BUILD_DIR)/tmp/deploy/images/$(MACHINE)
+WIC               = $(IMAGES_DIR)/$(FLASH_IMAGE)-$(MACHINE).rootfs.wic.bz2
+# SDK installers carry image and machine in their name; the sdk directory is
+# shared by all boards, so always filter by machine.
+SDK_GLOB          = *-$(MACHINE)-toolchain-[0-9]*.sh
+ESDK_GLOB         = *-$(MACHINE)-toolchain-ext-*.sh
 
 # Build timestamp stamped into manifest.txt and the generated flash/install
 # scripts. Deploy folders are NOT timestamped — every deploy wipes and
@@ -192,7 +206,7 @@ sdk-image: ensure-image kas-container-script ## Full chain: SDK build → stage 
 	@echo ""
 	@echo "[2/4] Staging SDK installer into docker/sdk/ ..."
 	@_SDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
-	    -name '*.sh' ! -name '*-ext-*' 2>/dev/null | sort -V | tail -1)"; \
+	    -name '*-$(firstword $(IMAGE_TARGET))$(SDK_GLOB)' 2>/dev/null | sort -V | tail -1)"; \
 	 test -n "$$_SDK_SH" || { echo "ERROR: SDK installer (.sh) not found in $(BUILD_DIR)/tmp/deploy/sdk"; exit 1; }; \
 	 echo "  Source : $$_SDK_SH"; \
 	 echo "  Dest   : docker/sdk/sdk.sh"; \
@@ -230,7 +244,7 @@ esdk-image: ensure-image kas-container-script ## Full chain: eSDK build → stag
 	@echo ""
 	@echo "[2/4] Staging eSDK installer into docker/esdk/ ..."
 	@_ESDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
-	    -name '*-ext-*.sh' 2>/dev/null | sort -V | tail -1)"; \
+	    -name '*-$(firstword $(IMAGE_TARGET))$(ESDK_GLOB)' 2>/dev/null | sort -V | tail -1)"; \
 	 test -n "$$_ESDK_SH" || { echo "ERROR: eSDK installer (*-ext-*.sh) not found in $(BUILD_DIR)/tmp/deploy/sdk"; exit 1; }; \
 	 echo "  Source : $$_ESDK_SH"; \
 	 echo "  Dest   : docker/esdk/esdk.sh"; \
@@ -283,7 +297,7 @@ shell: ensure-image kas-container-script ## Interactive kas shell in the build c
 	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)
 
 test-wiring: ensure-image kas-container-script ## Bitbake-build just WebConfig + Instrumentation (skips the full image)
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake instrumentation"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake webconfigd instrumentation"
 
 ## Build the cross-toolchain SDK installer and deploy it (no Docker image)
 ## Use 'make sdk-image' to also build the SDK Docker image.
@@ -302,62 +316,12 @@ esdk: ensure-image kas-container-script ## Build extensible SDK     → deploy/e
 ## Build a .swu OTA update package from the latest rootfs.ext4 image
 ## Usage: make swu   or   make swu SWU_VERSION=1.2.3
 swu: build ## Build .swu OTA package  [SWU_VERSION=YYYYMMDDHHMM]
-	$(eval ROOTFS := $(shell find $(BUILD_DIR)/tmp/deploy/images/$(MACHINE) \
-	    -name "$(SWU_IMAGE)-$(MACHINE)*.rootfs.ext4" 2>/dev/null \
-	    | sort -V | tail -1))
-	@test -n "$(ROOTFS)" || \
-	    { echo "ERROR: No .rootfs.ext4 found. Ensure 'ext4' is in IMAGE_FSTYPES."; exit 1; }
-	@echo "Packaging OTA update from: $(ROOTFS)"
-	@mkdir -p $(BUILD_DIR)/swu
-
-	# --- rootfs ---
-	@gzip -kfc "$(ROOTFS)" > "$(BUILD_DIR)/swu/rootfs.ext4.gz"
-
-	# --- kernel + DTB (required: kernel/DTB included in OTA) ---
-	$(eval KERNEL := $(shell find $(BUILD_DIR)/tmp/deploy/images/$(MACHINE) \
-	    -maxdepth 1 -name "Image" 2>/dev/null | sort | tail -1))
-	$(eval DTB := $(shell find $(BUILD_DIR)/tmp/deploy/images/$(MACHINE) \
-	    -maxdepth 1 -name "system.dtb" 2>/dev/null | sort | tail -1))
-	@test -n "$(KERNEL)" || \
-	    { echo "ERROR: Image not found — kernel will not be included in this .swu"; exit 1; }
-	@test -n "$(DTB)" || \
-	    { echo "ERROR: system.dtb not found — DTB will not be included in this .swu"; exit 1; }
-	@cp "$(KERNEL)" "$(BUILD_DIR)/swu/Image"
-	@cp "$(DTB)" "$(BUILD_DIR)/swu/system.dtb"
-
-	# --- sw-description (substitute version + kernel/DTB names) ---
-	@sed -e "s|@@VERSION@@|$(SWU_VERSION)|" \
-	     -e "s|@@KERNEL@@|Image|g" \
-	     -e "s|@@DTB@@|system.dtb|g" \
-	    $(ZION_LAYER_DIR)/swupdate/sw-description \
-	    > "$(BUILD_DIR)/swu/sw-description"
-	@cp $(ZION_LAYER_DIR)/swupdate/pre-install.sh  "$(BUILD_DIR)/swu/"
-	@cp $(ZION_LAYER_DIR)/swupdate/post-install.sh "$(BUILD_DIR)/swu/"
-
-	# --- optional RSA signing ---
-	@if [ -f "$(ZION_LAYER_DIR)/swupdate/keys/swupdate-private.pem" ]; then \
-	    echo "Signing sw-description with RSA-4096 ..."; \
-	    openssl dgst -sha256 \
-	        -sign "$(ZION_LAYER_DIR)/swupdate/keys/swupdate-private.pem" \
-	        -out  "$(BUILD_DIR)/swu/sw-description.sig" \
-	        "$(BUILD_DIR)/swu/sw-description"; \
-	    echo "Packing SIGNED .swu ..."; \
-	    cd "$(BUILD_DIR)/swu" && \
-	        printf 'sw-description\nsw-description.sig\npre-install.sh\npost-install.sh\nrootfs.ext4.gz\nImage\nsystem.dtb\n' | \
-	        cpio -ov -H newc > "$(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu"; \
-	else \
-	    echo "WARNING: No private key found — packing UNSIGNED .swu (run scripts/generate-swu-keys.sh to enable signing)"; \
-	    cd "$(BUILD_DIR)/swu" && \
-	        printf 'sw-description\npre-install.sh\npost-install.sh\nrootfs.ext4.gz\nImage\nsystem.dtb\n' | \
-	        cpio -ov -H newc > "$(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu"; \
-	fi
-	@echo "OTA package: $(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu"
-	# SWU_VERSION must be pinned explicitly: it is $(shell date +%Y%m%d%H%M)
-	# in the parent make, and a sub-make would re-evaluate it (a minute
-	# rollover between packaging and deploy would make the .swu filename
-	# not match).
+	@bash "$(CURDIR)/scripts/pack-swu.sh" \
+	    "$(IMAGES_DIR)/$(SWU_IMAGE)-$(MACHINE).rootfs.ext4" \
+	    "$(IMAGES_DIR)/Image" "$(IMAGES_DIR)/system.dtb" \
+	    "$(ZION_LAYER_DIR)" "$(SWU_VERSION)" "$(BUILD_DIR)/swu" \
+	    "$(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu"
 	@$(MAKE) --no-print-directory deploy-swu SWU_VERSION=$(SWU_VERSION)
-
 
 ## Flash to SD card.  Usage: make flash kv260 DEVICE=/dev/sdX
 flash: ## Flash SD card  (requires DEVICE=/dev/sdX)
@@ -366,10 +330,7 @@ ifndef DEVICE
 endif
 	@test -b "$(DEVICE)" || \
 	    { echo "ERROR: '$(DEVICE)' is not a block device."; exit 1; }
-	$(eval WIC := $(shell find $(BUILD_DIR)/tmp/deploy/images/$(MACHINE) \
-	    -name "*.wic.bz2" 2>/dev/null | sort -V | tail -1))
-	@test -n "$(WIC)" || \
-	    { echo "ERROR: no .wic.bz2 found in $(BUILD_DIR)/tmp/deploy/images/$(MACHINE)"; exit 1; }
+	@test -f "$(WIC)" || { echo "ERROR: $(WIC) not found — run 'make image $(BOARD)'"; exit 1; }
 	@echo "Flashing $(WIC) → $(DEVICE)"
 	bmaptool copy --bmap "$(WIC:.bz2=.bmap)" "$(WIC)" "$(DEVICE)"
 
@@ -388,9 +349,11 @@ deploy-images: ## Copy .wic artifacts → deploy/images/BOARD/ (+ flash-sdcard.s
 	   dir="$$out/$$img"; \
 	   mkdir -p "$$dir"; \
 	   find "$$src" -maxdepth 1 \( -type f -o -type l \) \
-	       \( -name "$$img-$(MACHINE)*.wic.bz2" -o -name "$$img-$(MACHINE)*.wic.bmap" \
-	          -o -name "BOOT*.bin" -o -name "boot.bin" \) \
+	       \( -name "BOOT-$(MACHINE).bin" -o -name "boot.bin" \) \
 	       -exec cp -L {} "$$dir/" \;; \
+	   for ext in wic.bz2 wic.bmap; do \
+	     cp -L "$$src/$$img-$(MACHINE).rootfs.$$ext" "$$dir/" || exit 1; \
+	   done; \
 	   bash "$(CURDIR)/scripts/generate-flash-sdcard.sh" "$$dir" "$(BOARD)" "$(DEPLOY_TS)"; \
 	   { printf 'board=%s\n' "$(BOARD)"; \
 	     printf 'machine=%s\n' "$(MACHINE)"; \
@@ -413,8 +376,9 @@ deploy-sdk: ## Copy SDK installer   → deploy/sdk/BOARD/
 	 rm -rf "$$out"; \
 	 mkdir -p "$$out"; \
 	 find "$$src" -maxdepth 1 \( -type f -o -type l \) \
-	     -name '*.sh' ! -name '*-ext-*' \
+	     -name '$(SDK_GLOB)' \
 	     -exec cp -L {} "$$out/" \;; \
+	 ls "$$out"/*.sh >/dev/null 2>&1 || { echo "ERROR: no SDK installer for $(MACHINE) in $$src"; exit 1; }; \
 	 echo "  Done: $$out"
 
 ## Copy extensible SDK installer → deploy/esdk/BOARD/
@@ -426,8 +390,9 @@ deploy-esdk: ## Copy eSDK installer  → deploy/esdk/BOARD/
 	 rm -rf "$$out"; \
 	 mkdir -p "$$out"; \
 	 find "$$src" -maxdepth 1 \( -type f -o -type l \) \
-	     -name '*-ext-*.sh' \
+	     -name '$(ESDK_GLOB)' \
 	     -exec cp -L {} "$$out/" \;; \
+	 ls "$$out"/*.sh >/dev/null 2>&1 || { echo "ERROR: no eSDK installer for $(MACHINE) in $$src"; exit 1; }; \
 	 echo "  Done: $$out"
 
 ## Copy .swu OTA package → deploy/swu/BOARD/
@@ -466,15 +431,18 @@ clean-all: clean-build ## Remove build/, downloads/, sstate-cache/
 
 ## Validate a board config (or list all):  make check-board kv260
 check-board: ## Validate board config / list boards  [BOARD=...]
-	@bash "$(CURDIR)/scripts/check-board.sh" $(BOARD)
+	@bash "$(CURDIR)/scripts/check-board.sh" $(_BOARD_GIVEN)
 
 ## Makefile syntax + YAML sanity + build-container prerequisites
-lint: ## Syntax-check Makefile + parse all kas YAML
-	@make -n image >/dev/null 2>&1 || { echo "ERROR: Makefile does not parse"; exit 1; }; \
+lint: ## Syntax-check Makefile, kas YAML and shell scripts
+	@$(MAKE) -n image >/dev/null 2>&1 || { echo "ERROR: Makefile does not parse"; exit 1; }; \
 	 echo "  ok    Makefile parses"; \
 	 for f in kas/common.yaml kas/boards/*.yaml kas/repos/*.yaml; do \
 	     python3 -c "import sys,yaml; yaml.safe_load(open(sys.argv[1]))" "$$f" \
 	         && echo "  ok    $$f" || exit 1; \
+	 done; \
+	 for f in *.sh *.bash scripts/*.sh; do \
+	     bash -n "$$f" && echo "  ok    $$f" || exit 1; \
 	 done
 
 ## Host prerequisite check (docker, curl, bmaptool, openssl, python3-yaml)

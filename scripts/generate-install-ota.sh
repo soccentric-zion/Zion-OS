@@ -3,12 +3,12 @@
 # a .swu deploy directory.
 #
 # Called automatically by `make deploy-swu` right after the .swu package is
-# copied, so every deploy/swu/BOARD_TS/ folder ships with its own installer
+# copied, so every deploy/swu/BOARD/ folder ships with its own installer
 # script and stays usable on any host without the Zion-OS repo.
 #
 # The generated install-ota.sh does NOT flash the .swu itself (SWUpdate runs
 # on the device); it gets the package to the device in the three usual ways:
-# HTTP serve (web UI / curl), SSH push, or copy to a mounted SD/USB stick.
+# HTTP serve (curl), SSH push, or copy to a mounted SD/USB stick.
 #
 # Usage:
 #   scripts/generate-install-ota.sh <outdir> [<board>] [<swu-version>]
@@ -41,18 +41,20 @@ cat >> "$script" <<'SCRIPT_BODY'
 # SWUpdate applies .swu packages ON the device — this script gets the package
 # sitting next to it there, any of three ways:
 #
-#   ./install-ota.sh --serve [PORT]     host this folder over HTTP; upload via
-#                                       the device web UI or download+install
+#   ./install-ota.sh --serve [PORT]     host this folder over HTTP; download and
+#                                       install from the device shell
 #   ./install-ota.sh --device <ip>      scp to a running device and install
 #   ./install-ota.sh --copy   <dir>     copy to a mounted SD/USB stick
 #
 # Environment overrides:
-#   SWUPDATE_SSH_USER      ssh user on the device   (default: root)
-#   SWUPDATE_REMOTE_DIR    staging directory        (default: /data/updates)
-#   SWUPDATE_INSTALL_CMD   on-device install cmd    (default: swupdate -i <file>)
+#   SWUPDATE_SSH_USER      ssh user on the device   (default: zion)
+#   SWUPDATE_REMOTE_DIR    staging directory        (default: /home/zion/updates)
+#   SWUPDATE_INSTALL_CMD   on-device install cmd
+#                          (default: sudo swupdate-client -v <file>)
 #
-# The device also runs the SWUpdate web UI on port 8080 — you can always
-# upload .swu packages there directly: http://<device-ip>:8080
+# swupdate-client hands the package to the running swupdate daemon, which
+# verifies the signature. There is no SWUpdate web UI on Zion images and root
+# SSH login is disabled, hence the zion user and sudo.
 
 set -euo pipefail
 
@@ -72,13 +74,20 @@ show_info() {
        cpio -it -F "$SWU" 2>/dev/null | grep -qx 'sw-description.sig'; then
         echo "Signed      : yes (RSA — verified against the device key)"
     else
-        echo "Signed      : NO — a device enforcing RSA/signed-images will reject it;"
+        echo "Signed      : NO — Zion devices only accept signed packages and will reject it;"
         echo "              sign the build with scripts/generate-swu-keys.sh and rebuild."
     fi
     echo
     echo "Usage: $0 --serve [PORT]"
     echo "       $0 --device <ip-or-hostname>"
     echo "       $0 --copy   <mounted-dir>"
+}
+
+after_install() {
+    echo
+    echo "After a successful install, reboot the device to start the new slot, then"
+    echo "confirm it from the Zion OTA app. An unconfirmed slot is rolled back"
+    echo "automatically after a few boots."
 }
 
 # --- --copy: place the .swu on a mounted stick/card ---------------------------
@@ -88,9 +97,9 @@ mode_copy() {
     [ -w "$dst" ] || die "no write permission on '$dst'."
     cp -v "$SWU" "$dst/"
     echo
-    echo "Copied. On the device, install it via the web UI (http://<device-ip>:8080)"
-    echo "or from the shell, wherever that volume is mounted, e.g.:"
-    echo "  swupdate -i /run/media/root/<volume>/$SWU_NAME"
+    echo "Copied. On the device, install it from wherever that volume is mounted, e.g.:"
+    echo "  sudo swupdate-client -v /run/media/<volume>/$SWU_NAME"
+    after_install
 }
 
 # --- --serve: host this folder over HTTP --------------------------------------
@@ -100,11 +109,10 @@ mode_serve() {
     ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     echo "Serving $here on 0.0.0.0:$port ..."
     echo
-    echo "On the device, either open the SWUpdate web UI and upload:"
-    echo "    package URL : http://${ip}:${port}/${SWU_NAME}"
-    echo "...or install from the device shell:"
-    echo "    curl -fL -o /tmp/${SWU_NAME} http://${ip}:${port}/${SWU_NAME} \\"
-    echo "      && swupdate -i /tmp/${SWU_NAME}"
+    echo "Install from the device shell:"
+    echo "    curl -fL -o ~/${SWU_NAME} http://${ip}:${port}/${SWU_NAME} \\"
+    echo "      && sudo swupdate-client -v ~/${SWU_NAME}"
+    after_install
     echo
     echo "Press Ctrl-C to stop the server."
     exec python3 -m http.server "$port" --bind 0.0.0.0 --directory "$here"
@@ -113,10 +121,10 @@ mode_serve() {
 # --- --device: push over SSH and install ---------------------------------------
 mode_device() {
     ip="${1:?}"
-    user="${SWUPDATE_SSH_USER:-root}"
-    rdir="${SWUPDATE_REMOTE_DIR:-/data/updates}"
+    user="${SWUPDATE_SSH_USER:-zion}"
+    rdir="${SWUPDATE_REMOTE_DIR:-/home/zion/updates}"
     remote="$rdir/$SWU_NAME"
-    cmd="${SWUPDATE_INSTALL_CMD:-swupdate -i $remote}"
+    cmd="${SWUPDATE_INSTALL_CMD:-sudo swupdate-client -v $remote}"
 
     echo "Pushing $SWU_NAME → $user@$ip:$remote ..."
     ssh "$user@$ip" "mkdir -p '$rdir'"
@@ -131,9 +139,7 @@ mode_device() {
 
     echo "Installing on device: $cmd"
     ssh -t "$user@$ip" "$cmd"
-    echo
-    echo "Update running — the device reboots into the new slot afterwards."
-    echo "Watch the serial console; boot-watchdog auto-rolls back if it fails to boot."
+    after_install
 }
 
 # --- main ----------------------------------------------------------------------

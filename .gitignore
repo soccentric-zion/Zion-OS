@@ -52,7 +52,7 @@ deploy/
 # clone — never tracked in this repo.
 meta/*
 
-# Host SSH keys used to fetch the private HAL repo during eSDK Docker build
+# Never track SSH keys (older checkouts staged them here for the eSDK build)
 docker/esdk/ssh/
 
 sstate/
