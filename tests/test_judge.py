@@ -125,6 +125,13 @@ class JudgeTest(unittest.TestCase):
         self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket disabled disabled\n"}))
         self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket enabled disabled\n"}, image="ivv"))
 
+    def test_time_spans(self):
+        for text, want in (("45.6s", 45.6), ("1min 511ms", 60.511), ("2min 14.0s", 134), ("900ms", 0.9), ("", None)):
+            self.assertEqual(want, judge.seconds(text))
+        self.assertNotIn("system.boot_time", failures(healthy() | {
+            "analyze": "Startup finished in 4s (kernel) + 56s (userspace) = 1min 511ms \nmulti-user.target reached after 53s in userspace.\n"}))
+        self.assertIn("system.boot_time", failures(healthy() | {"analyze": "Bootup is not yet finished"}))
+
     def test_setting(self):
         self.assertIn("setting.applied", failures(healthy() | {"hostname": "zion\n"}))
         self.assertIn("setting.confirm", failures(healthy() | {"setting_confirm.http": "409"}))
