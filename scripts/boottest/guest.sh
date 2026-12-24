@@ -8,7 +8,7 @@
 # Each probe writes report-<n>/<name> (output) and report-<n>/<name>.rc.
 
 D=/zion-boottest
-# Written by the harness: MAX_WAIT, SETTLE, ACTIONS, BOOT
+# Written by the harness: MAX_WAIT, SETTLE, ACTIONS, BOOT, and OPERATOR_WAIT if not 240 s
 . "$D/plan"
 
 n=1
@@ -113,7 +113,7 @@ name0=$(cat /proc/sys/kernel/hostname)
 echo > /dev/console
 echo "ZION-BOOT-TEST ready=$n" > /dev/console
 t=0
-until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/dev/null)" = "done $BOOT" ] || [ $t -ge 240 ]; do
+until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/dev/null)" = "done $BOOT" ] || [ $t -ge "${OPERATOR_WAIT:-240}" ]; do
     sleep 2; t=$((t + 2))
 done
 echo $t > "$O/operator_wait"
