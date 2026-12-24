@@ -32,9 +32,10 @@ class PackTest(unittest.TestCase):
         for f, text in {"Image": "k", "system.dtb": "d", "layer/swupdate/sw-description": DESCRIPTION,
                         "layer/swupdate/pre-install.sh": "a", "layer/swupdate/post-install.sh": "b",
                         "root/etc/hwrevision": "zion kr260-1.0\n",
-                        "root/etc/os-release": 'ID=zion\nVERSION="1.2.3"\nVERSION_ID="1.2.3"\n'}.items():
+                        "root/usr/lib/os-release": 'ID=zion\nVERSION="1.2.3"\nVERSION_ID="1.2.3"\n'}.items():
             (self.tmp / f).parent.mkdir(parents=True, exist_ok=True)
             (self.tmp / f).write_text(text)
+        (self.tmp / "root/etc/os-release").symlink_to("../usr/lib/os-release")     # as in the image
         self.sh("/usr/sbin/mkfs.ext4", "-q", "-d", "root", "rootfs.ext4", "4M")
         pub = self.tmp / "layer/recipes-swupdate/zion-swupdate-config/files/swupdate-public.pem"
         pub.parent.mkdir(parents=True)

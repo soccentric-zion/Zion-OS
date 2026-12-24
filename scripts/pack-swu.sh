@@ -34,7 +34,8 @@ command -v debugfs >/dev/null || die "debugfs not found (package e2fsprogs)"
 from_rootfs() { debugfs -R "cat $1" "$rootfs" 2>/dev/null; }
 hwrev=$(from_rootfs /etc/hwrevision | awk 'NR == 1 { print $2 }')
 [[ "$hwrev" =~ ^[A-Za-z0-9.-]+$ ]] || die "no hardware revision in /etc/hwrevision of $rootfs"
-image_version=$(from_rootfs /etc/os-release | sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')
+# /etc/os-release is a link to this file, and debugfs does not follow links.
+image_version=$(from_rootfs /usr/lib/os-release | sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')
 [ "$image_version" = "$version" ] || \
     die "the image is version '$image_version', not '$version': rebuild it with ZION_VERSION=$version"
 
