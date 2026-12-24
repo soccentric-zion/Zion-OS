@@ -19,6 +19,11 @@ target:
   - zion-image-production
   - zion-image-ivv
 
+# Version of the image, see ZION_VERSION in the Makefile. The value given there
+# replaces this default; kas passes it on to bitbake.
+env:
+  ZION_VERSION: "0.0.0"
+
 local_conf_header:
   base: |
     # Init manager

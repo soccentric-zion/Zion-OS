@@ -52,9 +52,13 @@ cat >> "$script" <<'SCRIPT_BODY'
 #   SWUPDATE_INSTALL_CMD   on-device install cmd
 #                          (default: sudo swupdate-client -v <file>)
 #
-# swupdate-client hands the package to the running swupdate daemon, which
-# verifies the signature. There is no SWUpdate web UI on Zion images and root
-# SSH login is disabled, hence the zion user and sudo.
+# These are for developer (IV&V) images, which have a shell login with sudo.
+# Production devices have neither: update them from HQ, their own web page or the
+# Zion OTA desktop app. All of those go through zion-ota-agent, which checks the
+# version and the board, and confirms or rolls back the new slot.
+#
+# Cards with the old layout (no /pst partition) cannot be updated. Write a
+# release image to the card once instead.
 
 set -euo pipefail
 
@@ -85,9 +89,9 @@ show_info() {
 
 after_install() {
     echo
-    echo "After a successful install, reboot the device to start the new slot, then"
-    echo "confirm it from the Zion OTA app. An unconfirmed slot is rolled back"
-    echo "automatically after a few boots."
+    echo "After a successful install, reboot the device to start the new slot. It is"
+    echo "confirmed by itself once the device has been healthy for a minute, and"
+    echo "rolled back if it is not."
 }
 
 # --- --copy: place the .swu on a mounted stick/card ---------------------------
@@ -125,6 +129,9 @@ mode_device() {
     rdir="${SWUPDATE_REMOTE_DIR:-/home/zion/updates}"
     remote="$rdir/$SWU_NAME"
     cmd="${SWUPDATE_INSTALL_CMD:-sudo swupdate-client -v $remote}"
+
+    ssh "$user@$ip" "findmnt -n /pst" >/dev/null || \
+        die "no login as $user@$ip, or the device has no /pst partition (old card layout: write a release image to the card)."
 
     echo "Pushing $SWU_NAME → $user@$ip:$remote ..."
     ssh "$user@$ip" "mkdir -p '$rdir'"

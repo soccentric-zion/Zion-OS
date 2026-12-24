@@ -123,12 +123,16 @@ SD/QSPI → FSBL (First Stage Boot Loader)
 
 **A/B OTA layout:**
 ```
-Partition table (sdimage-zynqmp.wks in meta-zion):
-  boot       FAT32   boot.scr + Image + system.dtb + BOOT.BIN + A/B markers
-  rootfs-a   ext4    slot A (active after initial flash)
-  rootfs-b   ext4    slot B (written by swupdate, then activated)
-  home       ext4    /home — persistent, never touched by OTA
+GPT partition table (sdimage-zynqmp.wks in meta-zion):
+  p1 boot       FAT32   boot.scr + Image + system.dtb + BOOT.BIN + A/B markers
+  p2 rootfs-a   ext4    slot A, 8192 MiB (active after initial flash)
+  p3 rootfs-b   ext4    slot B, 8192 MiB (written by swupdate, then activated)
+  p4 pst        ext4    /pst — settings, accounts, keys, identity; kept by OTA
+  p5 home       ext4    /home — kept by OTA, grows to fill the card
 ```
+
+Cards written before this layout (four partitions, no `/pst`) cannot be updated:
+the update refuses them. Write a current image to the card once; this erases it.
 
 ---
 
@@ -217,9 +221,14 @@ make lint                  Makefile, kas YAML and shell script sanity
 make test                  Host prerequisite check (docker, curl, openssl, ...)
 make check-board [BOARD]   Board config validation (no arg: list all boards)
 make validate [BOARD]      OTA/signing/security invariants (scripts/validate.sh)
+make test-scripts          Tests of the scripts in this repo
+make test-boot [BOARD]     Boot the built image in QEMU and check it
 
-# Override image version for OTA package:
-make swu SWU_VERSION=1.2.3
+# Version of the image and of the OTA package (default 0.0.0, a development build):
+make swu ZION_VERSION=1.2.3
+
+# Release (see "Releases"):
+make release kv260 ZION_VERSION=1.2.3
 
 # Docker image management:
 make kas-image             Build/rebuild KAS build container
@@ -238,10 +247,54 @@ make clean-docker          Remove kas/sdk/esdk Docker images
 
 ---
 
+## Boot test
+
+`make test-boot` boots the built image in the Xilinx QEMU of the build tree and
+fails on any fault: units, restarts, listeners, permissions, disks, web page,
+setup code, kernel features, journal errors, boot time. It works on a copy, adds
+one test-only unit to that copy (`zion-boottest.service`) and says so; the image
+itself is not changed and does not contain the unit.
+
+```bash
+make test-boot BOARD=kv260
+make test-boot BOARD=kv260 IMAGE_DIR=<dir with .wic and .qemuboot.conf> BUILD_DIR=<build tree>
+make test-boot TEST_BOOT_ARGS="--reboot 2 --slot-switch --power-cut 2"
+```
+
+| Option | Adds |
+|---|---|
+| `--reboot N` | N power cycles; machine ID, host keys, account and a setting must stay |
+| `--slot-switch` | starts slot B with the update scripts of the layer; it must be confirmed |
+| `--power-cut N` | N power cuts during boot; the next boot must be healthy |
+
+The results are in `test-boot/<board>/report.json` and `report.xml` (JUnit).
+Exit status: 0 passed, 1 faults found, 2 the test could not run. QEMU has no
+FPGA, camera or RPU firmware, so this does not replace a test on a board.
+
+---
+
+## Releases
+
+```bash
+make release kv260 ZION_VERSION=1.2.3    # → deploy/release/kv260-1.2.3/
+```
+
+It stops at the first problem: uncommitted or unpushed work in Zion-OS, a
+meta-zion commit that is not on `origin/master`, component revisions that are not
+fixed commits, no signing key (`SWU_KEY=`), or a failed `validate` or
+`test-boot`. The result holds the image, the signed `.swu`, the SBOM, the
+revisions that went in, the test reports and `SHA256SUMS`. Pin the component
+revisions first, with `scripts/pin-release-revisions.sh` in meta-zion.
+
+Use `x.y.z`, never a date: devices refuse a lower version, and a date is higher
+than every `1.y.z`.
+
+---
+
 ## OTA Update (.swu)
 
 ```bash
-make swu
+make swu ZION_VERSION=1.2.3
 # → build/<BOARD>-<VERSION>.swu
 # → deploy/swu/<BOARD>/<BOARD>-<VERSION>.swu
 ```
@@ -268,26 +321,23 @@ cd deploy/swu/<BOARD>
 ./install-ota.sh --copy <dir>     # copy onto a mounted SD/USB stick
 ```
 
-**Apply OTA on device:**
+The package carries the version and the board of the image inside it
+(`/etc/os-release`, `/etc/hwrevision`). Devices refuse a package for another board.
 
-```bash
-# from the Zion OTA desktop app, or on the device:
-sudo swupdate-client -v /path/to/kv260-<version>.swu
-```
+**Apply:** from HQ, the web page of the device, or the Zion OTA desktop app.
+Production images have no shell login; on an IV&V image `install-ota.sh` or
+`sudo swupdate-client -v <file>.swu` works too.
 
-**After the update:** reboot the device (the update does not reboot it), then
-confirm the new slot from the Zion OTA app, which writes `/boot/boot_ok`. Until
-then `boot.cmd.zion` (U-Boot) and `boot-watchdog.service` count unconfirmed
-boots, and the device returns to the previous slot when the limit (3) is
-reached. `swupdate-bootcheck.service` only checks that the kernel and DTB are
-intact: it rolls back if they are not, but never confirms a slot by itself.
+**After the update:** reboot the device. `zion-ota-agent` confirms the new slot
+once the device has been healthy for 60 s; otherwise the device goes back to the
+previous slot. See `meta/meta-zion/swupdate/README.md` for the steps.
 
 ## QSPI Boot Firmware Update (on device)
 
 The KV260/KR260 SOMs always boot from QSPI, which holds two boot-firmware
 slots (Image A / Image B: FSBL + PMU FW + ATF + U-Boot). The image ships
 `xmutil`, so new boot firmware (BOOT.BIN) can be flashed from Linux
-without JTAG:
+without JTAG (needs a shell, so an IV&V image):
 
 ```bash
 # BOOT.BIN is at /boot/BOOT.bin (baked into the image / updated by OTA)
@@ -339,8 +389,10 @@ lsblk -d -o NAME,SIZE,MODEL
    `boot.scr` on the SD card and boots Zion-OS from it.
 5. Connect a USB-UART cable to the KV260 debug UART (J4) and open a
    serial terminal at **115200 8N1** (`minicom -D /dev/ttyUSB1 -b 115200`).
-6. Login: `zion` / `zion` (TTY + SSH; root SSH login is disabled — see
-   `meta/meta-zion/recipes-connectivity/openssh/`).
+6. The console shows a one-time setup code. Open `https://<device>:8443` and use
+   it to create the administrator account. Production images have no default
+   password, and SSH is off until it is enabled in the device settings. The IV&V
+   image has the login `zion` / `zion`: never ship it.
 
 > The Kria QSPI boot firmware chainloads whatever boot media U-Boot finds;
 > no boot-mode jumper change is needed for SD boot. To replace the QSPI
@@ -362,10 +414,8 @@ Vitis/PetaLinux. Rootfs A/B and the data partition remain on eMMC or SD.
    re-flash the SD card from any host with the per-deploy
    `flash-sdcard.sh`, or boot U-Boot over JTAG and `tftpboot` a rescue
    kernel + rootfs.
-3. Force the previous rootfs slot from Linux (before an OTA goes bad):
-   `sudo rm /boot/slot_b /boot/upgrade_pending && sudo reboot` —
-   boot.cmd.zion falls back to rootfs-a. From U-Boot, the same marker
-   removal via `fatrm` achieves the fallback without Linux.
+3. Force slot A: delete `slot_b` and `upgrade_pending` on the boot partition
+   (`fatrm` in U-Boot, or with the card in a PC) and restart.
 4. Serial console (UART, 115200 8N1) is always enabled on the boot path
    (kernel `console=ttyPS1` + systemd-getty) as the last-resort interface.
 

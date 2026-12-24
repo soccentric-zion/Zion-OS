@@ -66,3 +66,6 @@ node_modules/
 
 # Scratch disks and reports of `make test-boot`
 test-boot/
+
+# Written by `make release`
+kas/release.yaml

@@ -43,6 +43,10 @@ cat >> "$script" <<'SCRIPT_BODY'
 # Needs: bmap-tools (recommended) or bunzip2 + dd.
 #
 #               *** DESTRUCTIVE — the whole device is erased ***
+#
+# That includes /pst (settings, accounts, keys, HQ pairing) and /home. Cards
+# from before the GPT layout with /pst must be written once this way; after
+# that, updates keep both.
 
 set -euo pipefail
 
@@ -50,7 +54,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-usage() { sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # --- parse arguments ---------------------------------------------------------
 YES=0
@@ -147,6 +151,8 @@ sync
 echo
 echo "Done. $(basename "$WIC") → $DEVICE"
 echo "You can now eject the card and boot the board from it."
+echo "The first boot grows /home to fill the card and shows the setup code for the"
+echo "web page (https port 8443) on the serial console."
 SCRIPT_BODY
 
 chmod +x "$script"

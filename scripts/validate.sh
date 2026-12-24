@@ -54,9 +54,21 @@ for f in "${ROOT}"/kas/repos/*.yaml; do
 done
 
 # --- image / OTA chain -------------------------------------------------------
+WKS="${ZION}/wic/sdimage-zynqmp.wks"
+wks_part() { # wks_part <number> <label>: that partition has that label
+    local line; line=$(grep '^part ' "${WKS}" | sed -n "${1}p")
+    [[ "${line}" =~ (--label |label=)"${2}"([\" ]|$) ]]
+}
 check "image recipe exists"                      test -f "${ZION}/recipes-core/images/zion-image.bb"
-check "A/B wks has rootfs-a + rootfs-b"          bash -c "grep -q 'rootfs-a' '${ZION}/wic/sdimage-zynqmp.wks' && grep -q 'rootfs-b' '${ZION}/wic/sdimage-zynqmp.wks'"
-check "wks has persistent home partition"        grep -q "label=home" "${ZION}/wic/sdimage-zynqmp.wks"
+check "disk is GPT (five partitions)"            grep -Eq "^bootloader .*--ptable gpt" "${WKS}"
+check "p1 boot, p2 rootfs-a, p3 rootfs-b"        eval "wks_part 1 boot && wks_part 2 rootfs-a && wks_part 3 rootfs-b"
+check "p4 is pst, 2048 MiB"                      eval "wks_part 4 pst && grep -Eq 'label=pst.*--fixed-size 2048M?' '${WKS}'"
+check "p5 is home and the last partition"        eval "wks_part 5 home && [ \$(grep -c '^part ' '${WKS}') -eq 5 ]"
+check "fstab mounts /pst and /home by label"     eval "grep -q 'LABEL=pst' '${ZION}/recipes-core/images/zion-image.bb' && grep -q 'LABEL=home' '${ZION}/recipes-core/images/zion-image.bb'"
+check "/home growth does not use parted -s"      bash -c "! grep -v '^ *#' '${ZION}/recipes-core/zion-data-init/files/zion-data-init.sh' | grep -q 'parted -s'"
+check "update refuses the old disk layout"       grep -q "pst" "${ZION}/swupdate/pre-install.sh"
+check "update labels the slot it wrote"          grep -Eq "e2label|tune2fs -L" "${ZION}/swupdate/post-install.sh"
+check "update is tied to one board"              grep -q "@@HWREV@@" "${ZION}/swupdate/sw-description"
 check "sw-description exists"                    test -f "${ZION}/swupdate/sw-description"
 check "sw-description targets inactive slot"     grep -q "swupdate-inactive" "${ZION}/swupdate/sw-description"
 check "sw-description includes kernel+dtb"       bash -c "grep -q '@@KERNEL@@' '${ZION}/swupdate/sw-description' && grep -q '@@DTB@@' '${ZION}/swupdate/sw-description'"
@@ -88,10 +100,20 @@ check "private key (if present) is outside recipes" bash -c "[ ! -e '${ZION}/rec
 check "pack-swu.sh signs when private key exists"  grep -q "swupdate-private.pem" "${ROOT}/scripts/pack-swu.sh"
 
 # --- security invariants ------------------------------------------------------
-check "image does not set a root password"        bash -c "! grep -Eq 'passwd[ -]root|root:.*\$\$' \"${ZION}/recipes-core/images/zion-image.bb\""
+check "root has no usable password"               grep -q '|root:\*:|' "${ZION}/recipes-core/images/zion-image.bb"
+check "production is not a developer image"       grep -qx 'ZION_DEVELOPER_IMAGE = "0"' "${ZION}/recipes-core/images/zion-image-production.bb"
 check "openssh drop-in disables root login"        grep -q "PermitRootLogin no" "${ZION}/recipes-connectivity/openssh/files/50-zion.conf"
 check "openssh bbappend exists"                    test -f "${ZION}/recipes-connectivity/openssh/openssh_%.bbappend"
 check "operator user documented (zion)"            grep -q "useradd.*zion" "${ZION}/recipes-core/images/zion-image.bb"
+
+# --- release -----------------------------------------------------------------
+check "release revisions are all commits"         python3 -c "
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('rc', '${ROOT}/scripts/release-check.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.parse_revisions(open('${ZION}/conf/zion-release-revisions.inc').read())"
+check "image version comes from ZION_VERSION"     bash -c "grep -q 'ZION_VERSION' '${ZION}/recipes-core/os-release/os-release.bbappend' && grep -q '^  ZION_VERSION:' '${ROOT}/kas/common.yaml'"
+check "layer does not ship the boot test probe"   bash -c "! grep -rq 'zion-boottest' '${ZION}' --include=*.bb --include=*.bbappend --include=*.inc --include=*.service"
 
 # --- docker / scripts ---------------------------------------------------------
 check "docker/yocto Dockerfile exists"             test -f "${ROOT}/docker/yocto/Dockerfile"

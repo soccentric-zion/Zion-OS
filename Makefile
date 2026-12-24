@@ -20,10 +20,17 @@ SWU_IMAGE        ?= zion-image-production
 # Image that `make flash` writes to the SD card.
 FLASH_IMAGE      ?= zion-image-production
 
-# OTA package version (overridable: make swu SWU_VERSION=1.2.3)
-SWU_VERSION      ?= $(shell date +%Y%m%d%H%M)
-# Evaluate the timestamp once: a minute rollover must not change the file name.
-SWU_VERSION      := $(SWU_VERSION)
+# One version for the image (/etc/os-release) and the OTA package, so that the
+# device can tell an update from a downgrade: make swu ZION_VERSION=1.2.3
+# Numbers and dots only. Releases use x.y.z, never a date: a date would outrank
+# every later 1.x. The default marks a development build.
+ZION_VERSION     ?= 0.0.0
+ifdef SWU_VERSION
+$(error SWU_VERSION is gone: use ZION_VERSION=x.y.z, which sets the version of the image too)
+endif
+ifneq ($(shell printf '%s' '$(subst ','\'',$(ZION_VERSION))' | grep -cxE '[0-9]+(\.[0-9]+)*'),1)
+$(error ZION_VERSION must be numbers separated by dots, such as 1.2.3, not '$(ZION_VERSION)')
+endif
 
 # --- Positional board argument -----------------------------------------------
 # The board name is typed directly after the target — no BOARD= needed:
@@ -33,7 +40,7 @@ SWU_VERSION      := $(SWU_VERSION)
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot release
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -55,12 +62,12 @@ _BOARD_GIVEN     := $(BOARD)
 BOARD            ?= kv260
 KAS_CONFIG       := kas/boards/$(BOARD).yaml
 
-# Sub-make calls (deploy-*) must inherit BOARD and SWU_VERSION, otherwise
-# they re-evaluate their defaults (BOARD=kv260, SWU_VERSION=fresh timestamp)
+# Sub-make calls (deploy-*) must inherit BOARD and ZION_VERSION, otherwise
+# they fall back to the defaults (BOARD=kv260, ZION_VERSION=0.0.0)
 # and artifacts get deployed under the wrong board name / fail to find the
 # .swu file.
 export BOARD
-export SWU_VERSION
+export ZION_VERSION
 
 # Derive MACHINE automatically from the kas yaml
 MACHINE          := $(shell grep '^machine:' $(KAS_CONFIG) 2>/dev/null | awk '{print $$2}')
@@ -124,11 +131,12 @@ KAS_DNS ?= 8.8.8.8
 # silently builds whatever layer commit it cloned first. Set KAS_UPDATE= to
 # build offline from the current checkouts.
 KAS_UPDATE ?= --update
-ifneq ($(strip $(KAS_DNS)),)
-KAS_RUN = $(KAS_ENV) $(KAS_CONTAINER) --docker-args "--dns $(KAS_DNS)"
-else
-KAS_RUN = $(KAS_ENV) $(KAS_CONTAINER)
-endif
+
+# Set by `make release`: a kas file with fixed revisions, added to KAS_CONFIG.
+KAS_OVERLAY ?=
+# ZION_VERSION reaches bitbake through the env: section of kas/common.yaml.
+KAS_RUN = $(KAS_ENV) $(KAS_CONTAINER) \
+	--docker-args "$(if $(strip $(KAS_DNS)),--dns $(KAS_DNS) )-e ZION_VERSION=$(ZION_VERSION)"
 
 # --- Internal helpers --------------------------------------------------------
 # Split IMAGE_NAME:TAG once so every sub-make call is consistent.
@@ -149,7 +157,7 @@ _ESDK_IMAGE_TAG  := $(lastword  $(subst :, ,$(ESDK_IMAGE)))
         kas-container-script shell test-wiring flash sdk esdk swu \
         deploy-images deploy-sdk deploy-esdk deploy-swu \
         clean clean-build clean-docker clean-all \
-        check-board lint test test-scripts test-boot validate \
+        check-board lint test test-scripts test-boot validate release \
         completion help
 
 all: build
@@ -202,7 +210,7 @@ sdk-image: ensure-image kas-container-script ## Full chain: SDK build → stage 
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
 	@echo ""
 	@echo "[1/4] Building Yocto SDK (bitbake populate_sdk) ..."
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
 	@echo ""
 	@echo "[2/4] Staging SDK installer into docker/sdk/ ..."
 	@_SDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
@@ -240,7 +248,7 @@ esdk-image: ensure-image kas-container-script ## Full chain: eSDK build → stag
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
 	@echo ""
 	@echo "[1/4] Building Yocto eSDK (bitbake populate_sdk_ext) ..."
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
 	@echo ""
 	@echo "[2/4] Staging eSDK installer into docker/esdk/ ..."
 	@_ESDK_SH="$$(find $(BUILD_DIR)/tmp/deploy/sdk -maxdepth 1 \
@@ -283,45 +291,78 @@ ensure-esdk-image: ## Run esdk-image chain only when image is absent
 ## Build the Yocto image for the selected BOARD (default target)
 build: ensure-image kas-container-script ## Build Yocto SD card image for BOARD
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
+	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Clean sstate for the image recipe then rebuild (use after adding packages)
 rebuild-image: ensure-image kas-container-script ## cleansstate image recipe, then rebuild
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c cleansstate $(IMAGE_TARGET)"
-	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG) $(foreach t,$(IMAGE_TARGET),--target $(t))
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake -c cleansstate $(IMAGE_TARGET)"
+	$(KAS_RUN) build $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) $(foreach t,$(IMAGE_TARGET),--target $(t))
 	@$(MAKE) --no-print-directory deploy-images
 
 ## Interactive shell inside the KAS build container
 shell: ensure-image kas-container-script ## Interactive kas shell in the build container
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY)
 
 test-wiring: ensure-image kas-container-script ## Bitbake-build just WebConfig + Instrumentation (skips the full image)
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake webconfigd instrumentation"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake webconfigd instrumentation"
 
 ## Build the cross-toolchain SDK installer and deploy it (no Docker image)
 ## Use 'make sdk-image' to also build the SDK Docker image.
 sdk: ensure-image kas-container-script ## Build cross-toolchain SDK → deploy/sdk/
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake -c populate_sdk $(IMAGE_TARGET)"
 	@$(MAKE) --no-print-directory deploy-sdk
 
 ## Build the extensible SDK installer and deploy it (no Docker image)
 ## Use 'make esdk-image' to also build the eSDK Docker image.
 esdk: ensure-image kas-container-script ## Build extensible SDK     → deploy/esdk/
 	@mkdir -p $(BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
-	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG)$(KAS_OVERLAY) -c "bitbake -c populate_sdk_ext $(IMAGE_TARGET)"
 	@$(MAKE) --no-print-directory deploy-esdk
 
 ## Build a .swu OTA update package from the latest rootfs.ext4 image
-## Usage: make swu   or   make swu SWU_VERSION=1.2.3
-swu: build ## Build .swu OTA package  [SWU_VERSION=YYYYMMDDHHMM]
+## Usage: make swu   or   make swu ZION_VERSION=1.2.3
+swu: build ## Build .swu OTA package  [ZION_VERSION=x.y.z]
 	@bash "$(CURDIR)/scripts/pack-swu.sh" \
 	    "$(IMAGES_DIR)/$(SWU_IMAGE)-$(MACHINE).rootfs.ext4" \
 	    "$(IMAGES_DIR)/Image" "$(IMAGES_DIR)/system.dtb" \
-	    "$(ZION_LAYER_DIR)" "$(SWU_VERSION)" "$(BUILD_DIR)/swu" \
-	    "$(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu"
-	@$(MAKE) --no-print-directory deploy-swu SWU_VERSION=$(SWU_VERSION)
+	    "$(ZION_LAYER_DIR)" "$(ZION_VERSION)" "$(BUILD_DIR)/swu" \
+	    "$(BUILD_DIR)/$(BOARD)-$(ZION_VERSION).swu"
+	@$(MAKE) --no-print-directory deploy-swu
+
+## Build, sign and test a release. Usage: make release kv260 ZION_VERSION=1.2.3
+## Refuses uncommitted or unpushed inputs, a missing signing key, and a release
+## whose image does not pass the boot test. META_ZION_REV=<commit> releases
+## another meta-zion commit than the tip of master.
+RELEASE_DIR      = $(DEPLOY_DIR)/release/$(BOARD)-$(ZION_VERSION)
+RELEASE_IMAGE   := zion-image-production
+RELEASE_TESTS   ?= --reboot 2 --slot-switch --power-cut 2
+SWU_KEY         ?= $(CURDIR)/$(ZION_LAYER_DIR)/swupdate/keys/swupdate-private.pem
+META_ZION_REV   ?=
+export SWU_KEY
+release: ## Build, sign and test a release  ZION_VERSION=x.y.z [META_ZION_REV=...]
+	@printf '%s' "$(ZION_VERSION)" | grep -qxE '[0-9]{1,3}\.[0-9]+\.[0-9]+' && [ "$(ZION_VERSION)" != 0.0.0 ] \
+	    || { echo "ERROR: a release needs ZION_VERSION=x.y.z"; exit 1; }
+	@test -f "$(SWU_KEY)" || { echo "ERROR: no signing key at $(SWU_KEY) (set SWU_KEY=)"; exit 1; }
+	@test ! -e "$(RELEASE_DIR)" || { echo "ERROR: $(RELEASE_DIR) exists: a version is released once"; exit 1; }
+	@mkdir -p "$(BUILD_DIR)"
+	python3 scripts/release-check.py $(if $(META_ZION_REV),--meta-rev "$(META_ZION_REV)") > "$(BUILD_DIR)/release-inputs.txt"
+	ZION_RELEASE=1 $(MAKE) --no-print-directory swu KAS_OVERLAY=:kas/release.yaml KAS_UPDATE=--update \
+	    IMAGE_TARGET=$(RELEASE_IMAGE) SWU_IMAGE=$(RELEASE_IMAGE)
+	@grep -qx "meta-zion=$$(git -C $(ZION_LAYER_DIR) rev-parse HEAD)" "$(BUILD_DIR)/release-inputs.txt" \
+	    || { echo "ERROR: the build did not use the pinned meta-zion commit"; exit 1; }
+	@$(MAKE) --no-print-directory validate
+	$(MAKE) --no-print-directory test-boot IMAGE=$(RELEASE_IMAGE) TEST_BOOT_ARGS="$(RELEASE_TESTS)"
+	@mkdir -p "$(DEPLOY_DIR)/release"; set -e; \
+	 tmp=$$(mktemp -d "$(DEPLOY_DIR)/release/.new-XXXXXX"); \
+	 cp -r "$(DEPLOY_DIR)/images/$(BOARD)/$(RELEASE_IMAGE)/." "$$tmp/"; \
+	 cp "$(DEPLOY_DIR)/swu/$(BOARD)/$(BOARD)-$(ZION_VERSION).swu" "$(DEPLOY_DIR)/swu/$(BOARD)/install-ota.sh" "$$tmp/"; \
+	 cp "$(BUILD_DIR)/release-inputs.txt" "$$tmp/"; \
+	 cp test-boot/$(BOARD)/report.json test-boot/$(BOARD)/report.xml "$$tmp/"; \
+	 cp -L "$(IMAGES_DIR)/$(RELEASE_IMAGE)-$(MACHINE).rootfs.spdx.tar.zst" "$$tmp/"; \
+	 (cd "$$tmp" && sha256sum * > SHA256SUMS); \
+	 chmod 755 "$$tmp"; mv -T "$$tmp" "$(RELEASE_DIR)"; echo "Release: $(RELEASE_DIR)"
 
 ## Flash to SD card.  Usage: make flash kv260 DEVICE=/dev/sdX
 flash: ## Flash SD card  (requires DEVICE=/dev/sdX)
@@ -357,6 +398,7 @@ deploy-images: ## Copy .wic artifacts → deploy/images/BOARD/ (+ flash-sdcard.s
 	   bash "$(CURDIR)/scripts/generate-flash-sdcard.sh" "$$dir" "$(BOARD)" "$(DEPLOY_TS)"; \
 	   { printf 'board=%s\n' "$(BOARD)"; \
 	     printf 'machine=%s\n' "$(MACHINE)"; \
+	     printf 'version=%s\n' "$(ZION_VERSION)"; \
 	     printf 'timestamp=%s\n' "$(DEPLOY_TS)"; \
 	     printf 'image=%s\n' "$$img"; \
 	     printf 'git-commit=%s\n' "$$(git -C $(CURDIR) rev-parse HEAD 2>/dev/null || echo unknown)"; \
@@ -401,8 +443,8 @@ deploy-swu: ## Copy .swu package    → deploy/swu/BOARD/ (+ install-ota.sh)
 	 echo "Deploying SWU → $$out (replacing previous copy) ..."; \
 	 rm -rf "$$out"; \
 	 mkdir -p "$$out"; \
-	 cp -L "$(BUILD_DIR)/$(BOARD)-$(SWU_VERSION).swu" "$$out/"; \
-	 bash "$(CURDIR)/scripts/generate-install-ota.sh" "$$out" "$(BOARD)" "$(SWU_VERSION)"; \
+	 cp -L "$(BUILD_DIR)/$(BOARD)-$(ZION_VERSION).swu" "$$out/"; \
+	 bash "$(CURDIR)/scripts/generate-install-ota.sh" "$$out" "$(BOARD)" "$(ZION_VERSION)"; \
 	 echo "  Done: $$out"; \
 	 echo "  Install: cd $$out && ./install-ota.sh --serve  (or --device <ip> / --copy <dir>)"
 
