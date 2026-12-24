@@ -83,17 +83,21 @@ def main():
         Session().call("claim_nocode", "POST", "/auth/first-boot", intruder)
         Session().call("claim_wrongcode", "POST", "/auth/first-boot", {**intruder, "setup_code": "0000000000"})
         s.call("claim", "POST", "/auth/first-boot", {**account, "setup_code": req["setup_code"]})
-        s.call("setting_get", "GET", "/system")
+        s.call("setting_get", "GET", "/settings")
+        s.call("setting_put", "PUT", "/settings", {"hostname": req["hostname"]})
         try:
-            doc = json.loads(probes["setting_get"])
-        except ValueError:
-            doc = {}
-        s.call("setting_put", "PUT", "/system", {**doc, "hostname": req["hostname"]})
-        s.call("setting_apply", "POST", "/system/apply")
-        time.sleep(3)
+            pending = json.loads(probes["setting_put"]).get("pending")
+        except (ValueError, AttributeError):
+            pending = None
+        if pending:             # undone by the device unless it is confirmed; 503 until it is applied
+            for _ in range(30):
+                s.call("setting_confirm", "POST", "/settings/confirm", {"change_id": pending["change_id"]})
+                if probes["setting_confirm.http"] != "503":
+                    break
+                time.sleep(1)
     if "verify" in req["actions"]:
         s.call("login", "POST", "/auth/login", account)
-        s.call("setting_get", "GET", "/system")
+        s.call("setting_get", "GET", "/settings")
         # No spaces, so that the reader need not parse it.
         probes["setting_get"] = re.sub(r'":\s+', '":', probes["setting_get"])
     json.dump(probes, sys.stdout)

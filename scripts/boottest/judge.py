@@ -25,15 +25,15 @@ ALLOWED_ERRORS = [
     (r"^kernel$", r"^macb .*GEM doesn't support hardware ptp", "QEMU's Ethernet controller has no time stamp unit"),
 ]
 
-# Listening sockets: (protocol, port, process, loopback only).
+# Listening sockets: (protocol, port, unit, loopback only).
 LISTENERS = [
-    ("tcp", 80, "webconfigd", False),
-    ("tcp", 8443, "webconfigd", False),
-    ("udp", 68, "systemd-network", False),    # DHCP client
-    ("udp", 546, "systemd-network", False),   # DHCPv6 client
-    ("tcp", 53, "systemd-resolve", True),
-    ("udp", 53, "systemd-resolve", True),
-    ("udp", 323, "chronyd", True),            # chronyc
+    ("tcp", 80, "webconfigd.service", False),
+    ("tcp", 8443, "webconfigd.service", False),
+    ("udp", 68, "systemd-networkd.service", False),    # DHCP client
+    ("udp", 546, "systemd-networkd.service", False),   # DHCPv6 client
+    ("tcp", 53, "systemd-resolved.service", True),
+    ("udp", 53, "systemd-resolved.service", True),
+    ("udp", 323, "chronyd.service", True),            # chronyc
     ("tcp", 2947, None, True),                # gpsd, socket activated
 ]
 
@@ -121,12 +121,13 @@ def unit_of(entry):
 
 
 class Judge:
-    def __init__(self, report, image="production", board="kv260", budget=90, root_part=2):
+    def __init__(self, report, image="production", board="kv260", budget=90, root_part=2, overload=""):
         self.r = report
         self.ivv = image == "ivv"
         self.board = board
         self.budget = budget
         self.root_part = root_part
+        self.overload = overload        # why timings of this run cannot be trusted
         self.checks = []
         self.notes = []         # worth a look, but not a fault
         self.log = report.journal()
@@ -163,8 +164,19 @@ class Judge:
         m = re.search(r"= (?:(\d+)min )?([\d.]+)s", self.r.text("analyze"))
         secs = int(m[1] or 0) * 60 + float(m[2]) if m else None
         self.add("system.boot_time", secs is not None and secs <= self.budget,
-                 f"boot took {secs:.0f} s, budget {self.budget} s (emulated)" if secs
+                 (f"UNRELIABLE, {self.overload}: " if self.overload else "")
+                 + f"boot took {secs:.0f} s, budget {self.budget} s (emulated); slowest: {', '.join(self.slowest(3))}" if secs
                  else "boot never finished, no boot time")
+        if secs:
+            self.notes.append(f"boot took {secs:.0f} s; slowest units: {', '.join(self.slowest(6)) or 'unknown'}")
+            chain = [re.sub(r"^[\s\W]*", "", l) for l in self.r.lines("critical_chain") if re.search(r"\+[\d.]+(ms|s|min)", l)]
+            if chain:
+                self.notes.append("boot waited for: " + " < ".join(chain[:6]))
+
+    def slowest(self, count):
+        """The units that took longest to start, as systemd-analyze blame lists them."""
+        found = [m for l in self.r.lines("blame") if (m := re.match(r"\s*((?:\d+min )?[\d.]+m?s) (\S+)$", l))]
+        return [f"{m[2]} {m[1]}" for m in found if not m[2].endswith(".device")][:count]
 
     def why(self, unit):
         """The most telling journal line of a unit that is not running."""
@@ -242,7 +254,10 @@ class Judge:
         text = self.r.text("health")
         first = text.splitlines()[0] if text.strip() else "no verdict"
         passed = first.startswith("PASS")
-        self.add("health.pass", passed, f"/run/zion/health says: {first}")
+        wait = (self.r.text("health_wait").split() + ["?", "?"])[:2]
+        self.add("health.pass", passed, f"/run/zion/health says after {wait[0]} s of waiting: {first}")
+        if passed:
+            self.notes.append(f"health was PASS {wait[0]} s after settling, {wait[1]} s after power-on")
         self.add("health.honest", not (passed and self.down),
                  f"/run/zion/health says PASS while {len(self.down)} production units are down", "G04")
         m = re.search(r"age=(-?\d+)", text)
@@ -331,8 +346,11 @@ class Judge:
                  "group zion-ota must have instr-ota in it and not instr-istate", "G36")
 
     def listeners(self):
-        """(protocol, address, port, process) of every listening socket."""
-        owner = dict(l.split(" ", 1) for l in self.r.lines("sockets") if " " in l)
+        """(protocol, address, port, unit) of every listening socket."""
+        owner = {}
+        for inode, unit in (l.split(" ", 1) for l in self.r.lines("sockets") if " " in l):
+            if owner.get(inode) in (None, "init.scope"):    # systemd holds activated sockets too
+                owner[inode] = unit
         out = []
         for proto in ("tcp", "tcp6", "udp", "udp6"):
             for l in self.r.lines("net_" + proto)[1:]:
@@ -359,6 +377,17 @@ class Judge:
         self.add("ports.expected_only", seen and not unexpected,
                  "unexpected listeners: " + (", ".join(unexpected) or "could not be listed"),
                  "G29" if any(u.endswith(":22") for u in unexpected) else "")
+        if not self.ivv:
+            # Also not for a moment: a socket that opens and is closed again was reachable.
+            why = []
+            if any(port == 22 for _, _, port, _ in self.listeners()):
+                why.append("something listens on port 22")
+            if any(re.match(r"Listening on .*(sshd\.socket|OpenSSH|SSH)", e["MESSAGE"]) for e in self.log):
+                why.append("sshd.socket was opened during the boot")
+            why += [f"{f[0]} is enabled" for l in self.r.lines("unit_files")
+                    if (f := l.split())[0] in ("sshd.socket", "sshd.service", "ssh.socket", "ssh.service") and f[1:2] == ["enabled"]]
+            self.add("ports.no_ssh", self.r.rc("unit_files") == 0 and not why,
+                     "SSH must be off until it is enabled in the settings: " + ("; ".join(why) or "the units could not be read"), "G29")
         bad = []
         for l in self.r.lines("http80"):
             f = l.split()
@@ -474,10 +503,17 @@ class Judge:
         self.setting()
 
     def setting(self):
-        for name, what in (("setting_get", "reading"), ("setting_put", "storing"), ("setting_apply", "applying")):
+        steps = [("setting_get", "reading"), ("setting_put", "changing")]
+        if self.http("setting_confirm"):
+            steps.append(("setting_confirm", "confirming"))
+        for name, what in steps:
             code = self.http(name)
             self.add(f"setting.{name[8:]}", re.fullmatch("2..", code),
-                     f"{what} the system settings answered {code or 'nothing'}: {self.r.text(name)[:140]}", "G10")
+                     f"{what} the device settings answered {code or 'nothing'}: {self.r.text(name)[:140]}", "G10")
+        want, got = self.r.text("hostname_wanted").strip(), self.r.text("hostname").strip()
+        why = next((e["MESSAGE"][:300] for e in reversed(self.log) if want and want in e["MESSAGE"] and "ERROR" in e["MESSAGE"]), "")
+        self.add("setting.applied", want and got == want, f"the web interface accepted the host name '{want}', but the device is still '{got}'"
+                 + (f": {why}" if why else ""), "G10")
 
 
 def same_device(first, later, hostname):

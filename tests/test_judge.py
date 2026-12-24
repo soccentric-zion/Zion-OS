@@ -23,7 +23,7 @@ NET = {
                + sock("0100007F:9999", "01", 9),       # an established connection is not a listener
     "net_tcp6": HEAD, "net_udp": HEAD + sock("00000000:0044", "07", 5),
     "net_udp6": HEAD + sock("00000000000000000000000001000000:0143", "07", 4),
-    "sockets": "1 webconfigd\n2 webconfigd\n3 systemd-resolve\n4 chronyd\n5 systemd-network\n",
+    "sockets": "1 init.scope\n1 webconfigd.service\n2 webconfigd.service\n2 init.scope\n3 systemd-resolved.service\n4 chronyd.service\n5 systemd-networkd.service\n",
 }
 
 
@@ -58,7 +58,7 @@ def healthy():
     v = {
         "complete": "ok", "state": "running", "failed": "", "jobs": "", "units_before": units(), "units": units(),
         "units_after": units(), "analyze": "Startup finished in 4s (kernel) + 41.0s (userspace) = 45.6s \n",
-        "health": "PASS: 13 required services active\nage=7\n",
+        "health_wait": "4 70\n", "health": "PASS: 13 required services active\nage=7\n",
         "spokes": json.dumps({"ok": True, "data": [{"name": s, "live": True} for s in judge.SPOKES]}),
         "mounts": "/ /dev/mmcblk1p2 ext4 rw\n/boot /dev/mmcblk1p1 vfat ro\n/pst /dev/mmcblk1p4 ext4 rw\n/home /dev/mmcblk1p5 ext4 rw\n",
         "lsblk": "\n".join(blk), "df": f"Mounted 1B-blocks Avail\n/ 8 8\n/home {int(home * 0.98)} 1\n",
@@ -75,7 +75,7 @@ def healthy():
         "passwords": "root locked\nzion locked\n", "debug_tools": "", "unit_files": "webconfigd.service enabled enabled\nrpcbind.service masked enabled\n",
         "journal": "\n".join(entry(f"line {i}", "x.service", sec=i) for i in range(200)),
         "setup_code": "webconfig|webconfig|600\nA2B3C4D5E6\n", "console_setup_code": "A2B3C4D5E6", "claim_nocode.http": "403", "claim_wrongcode.http": "403",
-        "claim.http": "200", "setting_get.http": "200", "setting_put.http": "200", "setting_apply.http": "200",
+        "claim.http": "200", "setting_get.http": "200", "setting_put.http": "200", "hostname_wanted": "zion-1",
         "login.http": "200", "setting_get": '{"hostname":"zion-1"}', "hostname": "zion-1\n",
     }
     v.update({k + ".rc": "0" for k in list(v) if "." not in k})
@@ -106,15 +106,41 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("could not be listed", str(bad["ports.expected_only"]))
         self.assertNotIn("ports.https_listening", bad)
 
+    def test_slow_boot_names_its_cause(self):
+        slow = healthy() | {"analyze": "Startup finished in 4s (kernel) + 2min 10.0s (userspace) = 2min 14.0s \n",
+                            "blame": "1min 2.5s a.service\n   30.1s dev-x.device\n   20.0s b.service\n 300ms c.service\n"}
+        c = failures(slow)["system.boot_time"]
+        self.assertIn("134 s", c.reason)
+        self.assertIn("a.service 1min 2.5s, b.service 20.0s, c.service 300ms", c.reason)
+        self.assertNotIn("UNRELIABLE", c.reason)
+        c = failures(slow, overload="host load 40 on 32 CPUs")["system.boot_time"]     # still not a pass
+        self.assertIn("UNRELIABLE, host load 40", c.reason)
+
+    def test_ssh_is_never_open(self):
+        for change in ({"unit_files": "a.service static -\nsshd.socket enabled disabled\n"},
+                       {"journal": self.add_journal(entry("Listening on sshd.socket."))},
+                       {"net_tcp6": HEAD + sock("0" * 32 + ":0016", "0A", 7)},
+                       {"unit_files.rc": "124"}):
+            self.assertIn("ports.no_ssh", failures(healthy() | change))
+        self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket disabled disabled\n"}))
+        self.assertNotIn("ports.no_ssh", failures(healthy() | {"unit_files": "sshd.socket enabled disabled\n"}, image="ivv"))
+
+    def test_setting(self):
+        self.assertIn("setting.applied", failures(healthy() | {"hostname": "zion\n"}))
+        self.assertIn("setting.confirm", failures(healthy() | {"setting_confirm.http": "409"}))
+        self.assertIn("setting.put", failures(healthy() | {"setting_put.http": "405"}))
+
     def test_notes(self):
         j = judge.Judge(judge.Report(healthy() | {"journal": self.add_journal(
             entry("a.service: ProtectHostname=yes is configured, but the kernel does not support UTS namespaces, ignoring.", "a.service", 4),
             entry("Using degraded feature set UDP instead of UDP+EDNS0 for DNS server 10.0.2.3.", prio=4),
             entry("Using degraded feature set UDP instead of UDP+EDNS0 for DNS server 8.8.8.8.", prio=4))}))
         j.run()
-        self.assertEqual(2, len(j.notes))
-        self.assertIn("ProtectHostname=, so these units run without it: a", j.notes[0])
-        self.assertIn("8.8.8.8", j.notes[1])
+        self.assertEqual(4, len(j.notes), j.notes)
+        self.assertIn("boot took 46 s", j.notes[0])
+        self.assertIn("health was PASS 4 s after settling, 70 s after power-on", j.notes[1])
+        self.assertIn("ProtectHostname=, so these units run without it: a", j.notes[2])
+        self.assertIn("8.8.8.8", j.notes[3])
 
     def fault(self, name, gap=None, image="production", **changes):
         probes = healthy() | {k.replace("__", "."): v for k, v in changes.items()}

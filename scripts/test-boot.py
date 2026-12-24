@@ -293,6 +293,8 @@ class Lab:
         except subprocess.TimeoutExpired:
             probes = {}
         probes["console_setup_code"] = req["setup_code"]
+        if "admin" in actions:
+            probes["hostname_wanted"] = self.hostname
         subprocess.run(["docker", "exec", "-d", self.name, "python3", "/inject/client.py", "--done", self.token], capture_output=True)
         return probes
 
@@ -307,10 +309,13 @@ class Lab:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         res = {"label": label, "console": str(log_path), "report": None, "root": None, "error": None, "probes": None, "flood": False}
         buf, kernel, reported, loops = b"", None, None, 0
+        loads = [os.getloadavg()[0]]
         try:
             with open(log_path, "wb", 0) as log:
                 while True:
                     now = time.monotonic()
+                    if now - t0 > 5 * len(loads):
+                        loads.append(os.getloadavg()[0])
                     if cut_after is not None and kernel and now - kernel >= cut_after:
                         return res
                     if reported and now - reported > 90:
@@ -350,6 +355,7 @@ class Lab:
         finally:
             self.kill()
             proc.wait()
+            res["host"] = {"cpus": os.cpu_count(), "load_mean": round(sum(loads) / len(loads), 1), "load_max": round(max(loads), 1)}
             res["seconds"] = round(time.monotonic() - t0, 1)
             res["kernel_seconds"] = round(time.monotonic() - kernel, 1) if kernel else None
 
@@ -374,6 +380,8 @@ class Lab:
         if not files:
             raise TestError("the report could not be read back from the scratch disk")
         probes = {f.name: f.read_text(errors="replace") for f in files} | (res["probes"] or {})
+        for name, text in (res["probes"] or {}).items():     # what the operator saw, next to what the device saw
+            (out / f"report-{res['report']}" / name).write_text(text)
         return judge.Report(probes), part
 
     def fsck(self):
@@ -408,17 +416,22 @@ class Run:
         """Boot, collect, judge. Returns the report, or None when there is none."""
         lab, a = self.lab, self.lab.args
         res = lab.boot(label, actions)
-        notes = []
         checks = [judge.Check("boot.completes", not res["error"], res["error"] or "", "")]
         report = None
         report, part = (None, None) if res["flood"] else lab.collect(res, root_part)
+        host = res["host"]
+        # Half of the CPUs are usually the second threads of the other half.
+        busy = host["load_mean"] > host["cpus"] / 2
+        load = f"host load {host['load_mean']} (highest {host['load_max']}) on {host['cpus']} CPUs"
+        notes = [load + (": overloaded, timings are UNRELIABLE" if busy else "")]
         if report:
             checks.append(judge.Check("boot.slot", part == root_part,
                                       "" if part == root_part else f"booted partition {part}, not {root_part}", ""))
             j = judge.Judge(report, image=a.image.rsplit("-", 1)[-1], board=a.board,
-                            budget=a.boot_budget, root_part=root_part)
+                            budget=a.boot_budget, root_part=root_part,
+                            overload=load if busy else "")
             checks += j.run(actions)
-            notes = j.notes
+            notes += j.notes
             if first:
                 checks += judge.same_device(first, report, lab.hostname)
             if "arm-slot-b" in actions:
@@ -432,7 +445,8 @@ class Run:
             if not res["error"]:
                 checks += lab.fsck()
         self.boots.append({"name": label, "title": title, "seconds": res["seconds"],
-                           "console": res["console"], "notes": notes, "checks": checks})
+                           "console": res["console"], "raw": str(lab.work / f"boot-{label}/report-{res['report']}") if report else "", "host": host,
+                           "timings_reliable": not busy, "notes": notes, "checks": checks})
         bad = [c for c in checks if not c.ok]
         say(f"\n== {title}: {len(checks) - len(bad)} passed, {len(bad)} failed ({res['seconds']:.0f} s)")
         for c in bad:
@@ -499,7 +513,7 @@ class Run:
                     reason = re.sub(r"[^\t\n\x20-\ud7ff\ue000-\ufffd]", "?", c.reason)
                     ET.SubElement(case, "failure", message=f"{c.gap} {reason}".strip())
         ET.ElementTree(suites).write(lab.work / "report.xml", encoding="utf-8", xml_declaration=True)
-        say(f"\nreport     {lab.work}/report.json, report.xml")
+        say(f"\nreport     {lab.work}/report.json, report.xml; raw data of each boot in boot-<name>/report-<n>/")
         say(f"RESULT     {'PASS' if not failed else f'FAIL: {failed} checks failed, gaps: ' + (' '.join(gaps) or 'none known')}")
         return failed
 

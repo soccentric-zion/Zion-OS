@@ -41,6 +41,10 @@ done
 echo "$state $(up)" > "$O/boot_end"
 p units_before systemctl show -p $PROPS $UNITS
 sleep "$SETTLE"
+# The health verdict may lag behind the services: wait for it, but not for ever.
+t0=$(up)
+until head -1 /run/zion/health 2>/dev/null | grep -q '^PASS' || [ $(($(up) - t0)) -ge 60 ]; do sleep 2; done
+echo "$(($(up) - t0)) $(up)" > "$O/health_wait"
 
 # --- system and services -----------------------------------------------------
 p state systemctl is-system-running
@@ -49,6 +53,8 @@ p jobs systemctl list-jobs --no-legend
 p units systemctl show -p $PROPS $UNITS
 p unit_files systemctl list-unit-files --no-legend
 p analyze systemd-analyze time
+p blame systemd-analyze blame --no-pager
+p critical_chain systemd-analyze critical-chain --no-pager
 psh health 'cat /run/zion/health && echo "age=$(( $(date +%s) - $(stat -c %Y /run/zion/health) ))"'
 p spokes istate_ctrl spokes
 p os_release cat /etc/os-release
@@ -68,9 +74,11 @@ psh host_keys 'sha256sum /pst/ssh/*.pub'
 # --- network -----------------------------------------------------------------
 # ss is not in every image, so sockets and their owners are read from /proc.
 for f in tcp tcp6 udp udp6; do cp /proc/net/$f "$O/net_$f"; done
+# The owner is the systemd unit of the process, from its cgroup.
 psh sockets 'ls -l /proc/[0-9]*/fd 2>/dev/null | awk "
-    /^\/proc\// { split(\$0, a, \"/\"); name = \"\"; getline name < (\"/proc/\" a[3] \"/comm\"); close(\"/proc/\" a[3] \"/comm\") }
-    match(\$0, /socket:\[[0-9]+\]/) { print substr(\$0, RSTART + 8, RLENGTH - 9), name }"'
+    /^\/proc\// { split(\$0, a, \"/\"); f = \"/proc/\" a[3] \"/cgroup\"; unit = \"?\"
+                 while ((getline l < f) > 0) { n = split(l, c, \"/\"); if (c[n] != \"\") unit = c[n] }; close(f) }
+    match(\$0, /socket:\[[0-9]+\]/) { print substr(\$0, RSTART + 8, RLENGTH - 9), unit }"'
 # Harmless extras on this scratch device, removed again at once.
 cat > "$O/nft_input" <<'NFT'
 table inet zion_boottest {
@@ -101,6 +109,7 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 # --- the operator's part -------------------------------------------------------
 # The harness now uses the web interface from outside (client.py). It answers
 # "done <token>" on port 7777 of the emulated gateway when it is finished.
+name0=$(cat /proc/sys/kernel/hostname)
 echo > /dev/console
 echo "ZION-BOOT-TEST ready=$n" > /dev/console
 t=0
@@ -112,6 +121,11 @@ p setup_code_after ls /pst/webconfig/setup-code
 
 for action in $ACTIONS; do
     case "$action" in
+    admin)
+        # The operator changed the host name: give the device time to apply it.
+        t=0
+        while [ "$(cat /proc/sys/kernel/hostname)" = "$name0" ] && [ $t -lt 30 ]; do sleep 1; t=$((t + 1)); done
+        ;;
     arm-slot-b)
         # An update without swupdate: the layer's own install scripts around the
         # root filesystem the harness already put into partition 3.
@@ -120,7 +134,7 @@ for action in $ACTIONS; do
             to=/boot; [ ! -e /run/swupdate-boot ] || to=\$(readlink -f /run/swupdate-boot)
             [ \$to = /boot ] || cp /boot/Image /boot/system.dtb \$to/
             bash $D/post-install.sh"
-        PT=20
+        PT=60
         ;;
     await-confirm)
         t=0
