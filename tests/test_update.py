@@ -1,0 +1,55 @@
+"""Tests for the parts of scripts/test-update.py that need no emulator."""
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("test_update", Path(__file__).resolve().parent.parent / "scripts/test-update.py")
+update = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(update)
+
+
+def slot(name, **kw):
+    return {"name": name, "os_version": "1.0.0", "health": "confirmed", "running": False, "next_boot": False} | kw
+
+
+class FakeDevice:
+    def __init__(self, *slots):
+        self.slots = {s["name"]: s for s in slots}
+
+    def wait_status(self, test, seconds, every=1.0):
+        s = {"phase": "idle", "detail": "", "slots": self.slots}
+        return test(s), s
+
+
+class UpdateTest(unittest.TestCase):
+    def test_damage_changes_one_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a.swu", Path(tmp) / "b.swu"
+            a.write_bytes(bytes(range(256)) * 8)
+            update.damage(a, b)
+            self.assertEqual(1, sum(x != y for x, y in zip(a.read_bytes(), b.read_bytes(), strict=True)))
+
+    def test_identity_files(self):
+        for f in ("machine-id", "ssh/ssh_host_ed25519_key", "system/istate/hq-link.yaml", "webconfig/key.pem"):
+            self.assertTrue(update.KEPT.match(f), f)
+        for f in ("webconfig/config.db", "state/logs/x", "webconfig/setup-code"):
+            self.assertFalse(update.KEPT.match(f), f)
+
+    def untouched(self, *slots):
+        t = object.__new__(update.Test)
+        t.device, t.checks, t.t0, t.entry = FakeDevice(*slots), [], 0, {}
+        t.untouched("x")
+        return t.checks[0].ok
+
+    def test_armed_slot_is_not_untouched(self):
+        a = slot("a", running=True, next_boot=True)
+        self.assertTrue(self.untouched(a, slot("b")))
+        self.assertFalse(self.untouched(a, slot("b", next_boot=True)))
+        self.assertFalse(self.untouched(a | {"next_boot": False}, slot("b", next_boot=True)))
+        self.assertFalse(self.untouched(a | {"health": "trial"}, slot("b")))
+        self.assertFalse(self.untouched())
+
+
+if __name__ == "__main__":
+    unittest.main()

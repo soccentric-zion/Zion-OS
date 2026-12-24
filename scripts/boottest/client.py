@@ -111,7 +111,8 @@ def done(token):
                 conn.sendall(f"done {token}\n".encode())
 
 
-if sys.argv[1:2] == ["--done"]:
-    done(sys.argv[2])
-else:
-    main()
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--done"]:
+        done(sys.argv[2])
+    else:
+        main()

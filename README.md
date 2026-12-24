@@ -223,6 +223,7 @@ make check-board [BOARD]   Board config validation (no arg: list all boards)
 make validate [BOARD]      OTA/signing/security invariants (scripts/validate.sh)
 make test-scripts          Tests of the scripts in this repo
 make test-boot [BOARD]     Boot the built image in QEMU and check it
+make test-update [BOARD]   Update an older image to the built one in QEMU
 make test-device-hq [BOARD] Pair the built image, in QEMU, with a real Zion-HQ stack
 
 # Version of the image and of the OTA package (default 0.0.0, a development build):
@@ -283,6 +284,31 @@ both only through their web interfaces: claim, pairing with wrong and right code
 CAs, telemetry, settings pushed by HQ and forged ones, a backup ordered by HQ, minutes
 without a network, a restart, unpairing. It takes about 15 minutes. The results are in
 `test-boot/<board>-hq/report.json`.
+
+### Update test
+
+`make test-update` installs a real `.swu` on an older image in QEMU: packed by
+`scripts/pack-swu.sh`, sent through the web interface like the update page does,
+installed by `zion-ota-agent` and swupdate.
+
+```bash
+make test-update kv260 OLD_IMAGE_DIR=<older image> IMAGE_DIR=<new image> BUILD_DIR=<build tree>
+make test-update kv260 OLD_IMAGE_DIR=<older image> TEST_UPDATE_ARGS="--cases update"
+```
+
+| Case | Must happen |
+|---|---|
+| `refused` | another signing key, another board, an older version: not installed |
+| `power-cut` | the power fails while slot B is written: the old system starts again |
+| `broken` | a required service of the new image fails: the device goes back by itself |
+| `corrupt` | one wrong byte, or a package that breaks while slot B is written: the install fails with a reason, the running slot stays |
+| `update` | trial start, health PASS, confirmed by itself; account, setting, identity, pairing kept |
+
+The new image needs a higher `ZION_VERSION` than the old one. Scratch copies get
+test-only changes (test unit, throw-away public key, a made-up pairing); they are
+printed and listed in `report.json` under `test_only_changes`. A restart is a
+restart of the emulator on the same card, and the QSPI flash with the U-Boot
+environment starts empty each time. The results are in `test-boot/<board>-update/`.
 
 ---
 

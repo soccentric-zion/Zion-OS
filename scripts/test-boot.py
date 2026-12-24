@@ -546,7 +546,7 @@ class Run:
                 continue
             self.one(f"cut{i}", [], title)
 
-    def write(self):
+    def write(self, **extra):
         if self.lab.args.debug_mask:
             self.skipped("debug", "debug run", "units were masked: " + " ".join(self.lab.args.debug_mask))
         lab = self.lab
@@ -554,7 +554,7 @@ class Run:
         gaps = sorted({c.gap for b in self.boots for c in b["checks"] if not c.ok and c.gap})
         doc = {"board": lab.args.board, "image": lab.args.image, "image_dir": str(lab.image_dir), "seed": lab.args.seed,
                "test_only_addition": "zion-boottest.service", "passed": not failed, "failed_checks": failed, "gaps": gaps,
-               "boots": [{**b, "checks": [c._asdict() for c in b["checks"]]} for b in self.boots]}
+               "boots": [{**b, "checks": [c._asdict() for c in b["checks"]]} for b in self.boots], **extra}
         (lab.work / "report.json").write_text(json.dumps(doc, indent=2) + "\n")
         suites = ET.Element("testsuites", name=f"test-boot {lab.args.board}")
         for b in self.boots:

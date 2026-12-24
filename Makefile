@@ -40,7 +40,7 @@ endif
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot test-device-hq release
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot test-device-hq test-update release
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -157,7 +157,7 @@ _ESDK_IMAGE_TAG  := $(lastword  $(subst :, ,$(ESDK_IMAGE)))
         kas-container-script shell test-wiring flash sdk esdk swu \
         deploy-images deploy-sdk deploy-esdk deploy-swu \
         clean clean-build clean-docker clean-all \
-        check-board lint test test-scripts test-boot test-device-hq validate release \
+        check-board lint test test-scripts test-boot test-device-hq test-update validate release \
         completion help
 
 all: build
@@ -532,6 +532,17 @@ TEST_HQ_ARGS ?=
 test-device-hq: ## Pair the built image (in QEMU) with a real HQ stack and use the link  [HQ_DIR=... TEST_HQ_ARGS=...]
 	@python3 "$(CURDIR)/scripts/test-device-hq.py" --board "$(BOARD)" --image "$(IMAGE)" \
 	    --image-dir "$(IMAGE_DIR)" --build-dir "$(BUILD_DIR)" --kas-image "$(KAS_IMAGE)" --hq-dir "$(HQ_DIR)" $(TEST_HQ_ARGS)
+
+# OLD_IMAGE_DIR: the image that runs first; IMAGE_DIR: the one it is updated to.
+OLD_IMAGE_DIR    ?=
+TEST_UPDATE_ARGS ?=
+
+## Update an older image to the built one in QEMU, with the real update agent and swupdate
+## Usage: make test-update kv260 OLD_IMAGE_DIR=<dir> [TEST_UPDATE_ARGS="--cases update"]
+test-update: ## Install a real .swu on the older image in QEMU, good and bad cases  OLD_IMAGE_DIR=... [TEST_UPDATE_ARGS=...]
+	@test -n "$(OLD_IMAGE_DIR)" || { echo "ERROR: set OLD_IMAGE_DIR= to the directory of an older image"; exit 2; }
+	@python3 "$(CURDIR)/scripts/test-update.py" --board "$(BOARD)" --image "$(IMAGE)" --old-dir "$(OLD_IMAGE_DIR)" \
+	    --new-dir "$(IMAGE_DIR)" --build-dir "$(BUILD_DIR)" --kas-image "$(KAS_IMAGE)" $(TEST_UPDATE_ARGS)
 
 ## Static invariants: layer/OTA/signing/security chain lines up
 validate: ## Validate image/OTA/signing/security invariants [BOARD=...]
