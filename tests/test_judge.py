@@ -101,6 +101,11 @@ class JudgeTest(unittest.TestCase):
     def test_unfinished_report_gives_one_reason(self):
         self.assertEqual(["report.complete"], list(failures({})))
 
+    def test_unread_owners_are_not_blamed_on_the_image(self):
+        bad = failures(healthy() | {"sockets": "", "sockets.rc": "124"})
+        self.assertIn("could not be listed", str(bad["ports.expected_only"]))
+        self.assertNotIn("ports.https_listening", bad)
+
     def test_notes(self):
         j = judge.Judge(judge.Report(healthy() | {"journal": self.add_journal(
             entry("a.service: ProtectHostname=yes is configured, but the kernel does not support UTS namespaces, ignoring.", "a.service", 4),

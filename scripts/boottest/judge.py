@@ -353,10 +353,12 @@ class Judge:
             if not any((proto, port) == (lp, lport) and name in (None, proc) and (loop or not lo)
                        for lp, lport, name, lo in LISTENERS) and not (self.ivv and (proto, port) == ("tcp", 22)):
                 unexpected.append(f"{proc} on {proto} {addr}:{port}")
+        self.add("ports.https_listening", ("tcp", 8443) in seen, "nothing listens on 8443")
+        if self.r.rc("sockets") != 0:       # no owners: says nothing about the image
+            seen, unexpected = set(), []
         self.add("ports.expected_only", seen and not unexpected,
                  "unexpected listeners: " + (", ".join(unexpected) or "could not be listed"),
                  "G29" if any(u.endswith(":22") for u in unexpected) else "")
-        self.add("ports.https_listening", ("tcp", 8443) in seen, "nothing listens on 8443")
         bad = []
         for l in self.r.lines("http80"):
             f = l.split()
@@ -402,7 +404,8 @@ class Judge:
             self.add("image.no_debug_tools", not tools, "debug tools in the production image: " + ", ".join(tools[:5]), "G34")
         files = {l.split()[0] for l in self.r.lines("unit_files") if l.split()[1:2] != ["masked"]}
         extra = sorted(f for f in files if re.match(r"(nfs-server|nfs-mountd|rpc-statd|rpcbind|iptables|ip6tables)\.service$", f))
-        self.add("image.no_extra_services", files and not extra, "units that should not ship: " + ", ".join(extra), "G34")
+        self.add("image.no_extra_services", files and not extra,
+                 "units that should not ship: " + (", ".join(extra) or "could not be read"), "G34")
         names = sorted({m[0] for e in self.log for m in [re.search(r"\b(Arches|Acadia\w*|Orin)\b", e["MESSAGE"])] if m})
         self.add("image.product_names", not names, "other product names in the journal: " + ", ".join(names), "G38")
         fake = [e["MESSAGE"] for e in self.log if re.search(r"mock .*backend|fabricated", e["MESSAGE"])]
@@ -436,7 +439,8 @@ class Judge:
         for e in self.log:
             m = e["MESSAGE"]
             if x := re.search(r"\b(Protect\w+|Private\w+|Restrict\w+)=\S*.*(not support|ignoring|proceeding without)", m, re.I):
-                ignored.setdefault(x[1], set()).add(unit_of(e) or m.split(":")[0].removesuffix(".service"))
+                unit = re.search(r"([\w@.-]+)\.service: ", m)
+                ignored.setdefault(x[1], set()).add(unit[1] if unit else unit_of(e))
             # The emulator's own name server (10.0.2.3) cannot answer, any other one should.
             if (x := re.search(r"degraded feature set .* for DNS server ([0-9a-fA-F.:]+)", m)) and \
                     x[1].rstrip(".") not in ("10.0.2.3", "fec0::3"):

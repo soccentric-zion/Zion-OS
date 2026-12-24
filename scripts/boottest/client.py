@@ -3,10 +3,13 @@ network, from outside, as a browser on the LAN would.
 
 Runs in the QEMU container. Reads a request as JSON on stdin, prints the probes
 as JSON: name -> body, name.http -> status code (or the error).
+
+client.py --done <token>: tells the device, which polls port 7777, to go on.
 """
 import http.client
 import json
 import re
+import socket
 import ssl
 import sys
 import time
@@ -96,4 +99,15 @@ def main():
     json.dump(probes, sys.stdout)
 
 
-main()
+def done(token):
+    with socket.create_server(("127.0.0.1", 7777)) as server:
+        while True:         # until the container ends
+            conn, _ = server.accept()
+            with conn:
+                conn.sendall(f"done {token}\n".encode())
+
+
+if sys.argv[1:2] == ["--done"]:
+    done(sys.argv[2])
+else:
+    main()

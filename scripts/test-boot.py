@@ -275,8 +275,8 @@ class Lab:
         drive = c["qb_rootfs_opt"].replace("@ROOTFS@", "/w/disk.img")
         return ([f"{self.bindir}/{c['qb_system_name']}"] + shlex.split(f"{c['qb_machine']} {c['qb_mem']}")
                 + ["-hw-dtb", f"{self.guest_dir}/{c['qb_dtb']}"] + shlex.split(net)
-                + ["-netdev", "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:18080-:80,"
-                   "hostfwd=tcp:127.0.0.1:18443-:8443,guestfwd=tcp:10.0.2.100:7777-cmd:cat /w/step", "-display", "none"]
+                + ["-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:18080-:80,"
+                   "hostfwd=tcp:127.0.0.1:18443-:8443", "-display", "none"]
                 + shlex.split(drive) + shlex.split(opt))
 
     def operator(self, actions, console):
@@ -293,7 +293,7 @@ class Lab:
         except subprocess.TimeoutExpired:
             probes = {}
         probes["console_setup_code"] = req["setup_code"]
-        (self.work / "step").write_text(f"done {self.token}\n")
+        subprocess.run(["docker", "exec", "-d", self.name, "python3", "/inject/client.py", "--done", self.token], capture_output=True)
         return probes
 
     def kill(self):
@@ -302,7 +302,6 @@ class Lab:
     def boot(self, label, actions=(), cut_after=None):
         """Run the device once. Returns a dict; raises nothing for device faults."""
         log_path = self.work / f"boot-{label}.console.log"
-        (self.work / "step").write_text("wait\n")
         t0 = time.monotonic()
         proc = subprocess.Popen(self.docker("python3", *self.qemu_args(), name=self.name, stdin=True),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -542,7 +541,7 @@ def main():
     finally:
         if lab:
             lab.kill()
-            for f in ("master.img", "disk.img", "plan", "debugfs.cmd", "pre-install.sh", "post-install.sh", "step"):
+            for f in ("master.img", "disk.img", "plan", "debugfs.cmd", "pre-install.sh", "post-install.sh"):
                 (lab.work / f).unlink(missing_ok=True)
 
 

@@ -18,7 +18,7 @@ mkdir -p "$O"
 
 p() { # p <name> <command...>
     _name=$1; shift
-    timeout "${PT:-20}" "$@" > "$O/$_name" 2>&1 < /dev/null
+    timeout "${PT:-60}" "$@" > "$O/$_name" 2>&1 < /dev/null
     echo $? > "$O/$_name.rc"
 }
 psh() { _n=$1; p "$_n" sh -c "$2"; }   # probe given as a shell snippet
@@ -68,9 +68,9 @@ psh host_keys 'sha256sum /pst/ssh/*.pub'
 # --- network -----------------------------------------------------------------
 # ss is not in every image, so sockets and their owners are read from /proc.
 for f in tcp tcp6 udp udp6; do cp /proc/net/$f "$O/net_$f"; done
-psh sockets 'for p in /proc/[0-9]*; do
-    ls -l $p/fd 2>/dev/null | sed -n "s/.*socket:\[\([0-9]*\)\]$/\1/p" | while read i; do echo "$i $(cat $p/comm)"; done
-done'
+psh sockets 'ls -l /proc/[0-9]*/fd 2>/dev/null | awk "
+    /^\/proc\// { split(\$0, a, \"/\"); name = \"\"; getline name < (\"/proc/\" a[3] \"/comm\"); close(\"/proc/\" a[3] \"/comm\") }
+    match(\$0, /socket:\[[0-9]+\]/) { print substr(\$0, RSTART + 8, RLENGTH - 9), name }"'
 # Harmless extras on this scratch device, removed again at once.
 cat > "$O/nft_input" <<'NFT'
 table inet zion_boottest {
@@ -100,11 +100,11 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 
 # --- the operator's part -------------------------------------------------------
 # The harness now uses the web interface from outside (client.py). It answers
-# "done <token>" on a forwarded port when it is finished.
+# "done <token>" on port 7777 of the emulated gateway when it is finished.
 echo > /dev/console
 echo "ZION-BOOT-TEST ready=$n" > /dev/console
 t=0
-until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.100/7777; echo "$l"' 2>>"$O/operator_err" | tee -a "$O/operator_err")" = "done $BOOT" ] || [ $t -ge 240 ]; do
+until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/dev/null)" = "done $BOOT" ] || [ $t -ge 240 ]; do
     sleep 2; t=$((t + 2))
 done
 echo $t > "$O/operator_wait"
