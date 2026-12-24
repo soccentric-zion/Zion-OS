@@ -33,7 +33,7 @@ SWU_VERSION      := $(SWU_VERSION)
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -149,7 +149,7 @@ _ESDK_IMAGE_TAG  := $(lastword  $(subst :, ,$(ESDK_IMAGE)))
         kas-container-script shell test-wiring flash sdk esdk swu \
         deploy-images deploy-sdk deploy-esdk deploy-swu \
         clean clean-build clean-docker clean-all \
-        check-board lint test validate \
+        check-board lint test test-scripts test-boot validate \
         completion help
 
 all: build
@@ -441,8 +441,12 @@ lint: ## Syntax-check Makefile, kas YAML and shell scripts
 	     python3 -c "import sys,yaml; yaml.safe_load(open(sys.argv[1]))" "$$f" \
 	         && echo "  ok    $$f" || exit 1; \
 	 done; \
-	 for f in *.sh *.bash scripts/*.sh; do \
+	 for f in *.sh *.bash scripts/*.sh scripts/boottest/*.sh; do \
 	     bash -n "$$f" && echo "  ok    $$f" || exit 1; \
+	 done; \
+	 for f in scripts/*.py scripts/boottest/*.py tests/*.py; do \
+	     python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$$f" \
+	         && echo "  ok    $$f" || exit 1; \
 	 done
 
 ## Host prerequisite check (docker, curl, bmaptool, openssl, python3-yaml)
@@ -459,6 +463,23 @@ test: ## Check build host prerequisites (docker, curl, openssl, ...)
 	     && echo "  ok    python3-yaml" \
 	     || echo "  WARN  python3-yaml missing (only needed for make lint)"; \
 	 echo "test: all prerequisites OK"
+
+## Tests of the scripts in this repository (no image needed)
+test-scripts: ## Test the build and release scripts (no image needed)
+	@python3 -m unittest discover -s tests
+
+# IMAGE_DIR: a tmp/deploy/images/<machine>, or a copy of one. QEMU itself comes
+# from the build tree it is in, else from BUILD_DIR.
+# IMAGE: the image recipe to boot. TEST_BOOT_ARGS: see scripts/test-boot.py -h.
+IMAGE          ?= $(FLASH_IMAGE)
+IMAGE_DIR      ?= $(IMAGES_DIR)
+TEST_BOOT_ARGS ?=
+
+## Boot the built image in QEMU and fail on any fault
+## Usage: make test-boot kv260 [TEST_BOOT_ARGS="--reboot 2 --slot-switch --power-cut 3"]
+test-boot: ## Boot the built image in QEMU, fail on any fault  [IMAGE_DIR=... TEST_BOOT_ARGS=...]
+	@python3 "$(CURDIR)/scripts/test-boot.py" --board "$(BOARD)" --image "$(IMAGE)" \
+	    --image-dir "$(IMAGE_DIR)" --kas-image "$(KAS_IMAGE)" $(TEST_BOOT_ARGS)
 
 ## Static invariants: layer/OTA/signing/security chain lines up
 validate: ## Validate image/OTA/signing/security invariants [BOARD=...]

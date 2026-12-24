@@ -1,0 +1,7 @@
+# Test only. scripts/test-boot.py injects this into a scratch copy of the image.
+[Unit]
+Description=Zion boot test probe (TEST ONLY, never shipped)
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /zion-boottest/guest.sh
