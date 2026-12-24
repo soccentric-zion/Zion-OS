@@ -479,7 +479,7 @@ TEST_BOOT_ARGS ?=
 ## Usage: make test-boot kv260 [TEST_BOOT_ARGS="--reboot 2 --slot-switch --power-cut 3"]
 test-boot: ## Boot the built image in QEMU, fail on any fault  [IMAGE_DIR=... TEST_BOOT_ARGS=...]
 	@python3 "$(CURDIR)/scripts/test-boot.py" --board "$(BOARD)" --image "$(IMAGE)" \
-	    --image-dir "$(IMAGE_DIR)" --kas-image "$(KAS_IMAGE)" $(TEST_BOOT_ARGS)
+	    --image-dir "$(IMAGE_DIR)" --build-dir "$(BUILD_DIR)" --kas-image "$(KAS_IMAGE)" $(TEST_BOOT_ARGS)
 
 ## Static invariants: layer/OTA/signing/security chain lines up
 validate: ## Validate image/OTA/signing/security invariants [BOARD=...]

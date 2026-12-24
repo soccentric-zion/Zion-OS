@@ -128,6 +128,7 @@ class Judge:
         self.budget = budget
         self.root_part = root_part
         self.checks = []
+        self.notes = []         # worth a look, but not a fault
         self.log = report.journal()
 
     def add(self, name, ok, reason="", gap=""):
@@ -135,7 +136,12 @@ class Judge:
 
     def run(self, actions=()):
         if self.r.text("complete").strip() != "ok":
-            self.add("report.complete", False, "the device did not finish its report")
+            # Judging probes that were never taken would only bury the reason.
+            self.add("report.complete", False, "the device did not finish its report, so only units and system state are judged")
+            for part, needs in ((self.boot, "analyze"), (self.units, "units")):
+                if self.r.text(needs).strip():
+                    part()
+            return self.checks
         for part in (self.boot, self.units, self.hub, self.health, self.disks,
                      self.perms, self.network, self.time, self.access,
                      self.contents, self.errors):
@@ -422,6 +428,23 @@ class Judge:
                  f"{sum(kinds.values())} error lines of {len(kinds)} kinds: "
                  + "; ".join(f"{k} (x{n})" for k, n in kinds.most_common(5)))
         self.error_kinds = kinds
+        self.warnings()
+
+    def warnings(self):
+        """Warning lines that say a protection or a name server is not what it should be."""
+        ignored, servers = {}, set()
+        for e in self.log:
+            m = e["MESSAGE"]
+            if x := re.search(r"\b(Protect\w+|Private\w+|Restrict\w+)=\S*.*(not support|ignoring|proceeding without)", m, re.I):
+                ignored.setdefault(x[1], set()).add(unit_of(e) or m.split(":")[0].removesuffix(".service"))
+            # The emulator's own name server (10.0.2.3) cannot answer, any other one should.
+            if (x := re.search(r"degraded feature set .* for DNS server ([0-9a-fA-F.:]+)", m)) and \
+                    x[1].rstrip(".") not in ("10.0.2.3", "fec0::3"):
+                servers.add(x[1].rstrip("."))
+        for option, units in sorted(ignored.items()):
+            self.notes.append(f"the kernel cannot do {option}=, so these units run without it: " + ", ".join(sorted(units)))
+        if servers:
+            self.notes.append("systemd-resolved has trouble with name servers the emulator did not hand out: " + ", ".join(sorted(servers)))
 
     # -- operator actions ---------------------------------------------------------
     def http(self, name):

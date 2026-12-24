@@ -43,6 +43,9 @@ SECTOR = 512
 MARKER = re.compile(rb"ZION-BOOT-TEST report=(\d+) root=(/dev/\S+)[\r\n]")
 READY = re.compile(rb"ZION-BOOT-TEST ready=\d+[\r\n]")
 SETUP_CODE = re.compile(rb"[Ss]etup code:\s*([0-9A-Za-z-]{6,})[\r\n]")
+# A kernel log line that carries another one, which carries another one: something
+# writes to the kernel log what it reads from it. The device never gets out of that.
+LOOP = re.compile(rb"\[ *\d+\.\d+\] [\w.-]+(\[\d+\])?: \[ *\d+\.\d+\] ([\w.-]+)(?:\[\d+\])?: (?:<\d+>)?\[ *\d+\.\d+\] ")
 DEAD = re.compile(rb"Kernel panic[^\r\n]*|You are in emergency mode|Give root password for maintenance"
                   rb"|VFS: Unable to mount root[^\r\n]*|Wrong Image Format[^\r\n]*")
 
@@ -144,12 +147,15 @@ class Lab:
         # QEMU comes from a build tree. Native tools are linked for the kas
         # container, where the build directory is always /build.
         inside = self.image_dir.parents[3] if self.image_dir.parts[-4:-1] == ("tmp", "deploy", "images") else None
-        self.build = Path(args.build_dir or inside or ROOT / "build").resolve()
+        self.bindir = os.path.normpath(f"/build/tmp/deploy/images/{self.machine}/{self.conf['staging_bindir_native']}")
+        qemu = Path(self.bindir.removeprefix("/build/")) / self.conf["qb_system_name"]
+        trees = [Path(t).resolve() for t in (inside, args.build_dir, ROOT / "build") if t]
+        self.build = next((t for t in trees if (t / qemu).is_file()), None)
+        if not self.build:
+            raise TestError(f"IMAGE_DIR has no QEMU next to it. Set BUILD_DIR= to a build tree where {args.board} was "
+                            f"built; tried {', '.join(map(str, dict.fromkeys(trees)))}")
         self.layer = Path(args.layer or self.build.parent / "meta/meta-zion")
         self.guest_dir = "/images"
-        self.bindir = os.path.normpath(f"/build/tmp/deploy/images/{self.machine}/{self.conf['staging_bindir_native']}")
-        if not (self.build / self.bindir.removeprefix("/build/") / self.conf["qb_system_name"]).is_file():
-            raise TestError(f"no QEMU in the build tree {self.build}; set BUILD_DIR= to one where this board was built")
         self.work = Path(args.work or ROOT / "test-boot" / args.board).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
         for old in ("master.img", "disk.img"):
@@ -210,6 +216,10 @@ class Lab:
                     raise TestError(f"--slot-switch needs {self.layer}/swupdate/{f}; set ZION_LAYER=")
                 shutil.copyfile(self.layer / "swupdate" / f, self.work / f)
                 scripts.append(f"write /w/{f} /zion-boottest/{f}")
+        for unit in self.args.debug_mask:
+            if not re.fullmatch(r"[\w@.\\-]+\.\w+", unit):
+                raise TestError(f"not a unit name: {unit}")
+            scripts += [f"rm /etc/systemd/system/{unit}", f"symlink /etc/systemd/system/{unit} /dev/null"]
         self.inject(master, 2, scripts)
         if self.args.slot_switch:
             ext4 = Path(str(base) + ".ext4")
@@ -223,6 +233,8 @@ class Lab:
             self.inject(master, 3)
         say("NOTE       this is a scratch copy with ONE addition, the test-only unit zion-boottest.service."
             " The shipped image does not contain it.")
+        for unit in self.args.debug_mask:
+            say(f"DEBUG      {unit} is masked in the copy: this run can only end in FAIL")
 
     def plan(self, actions):
         a = self.args
@@ -294,8 +306,8 @@ class Lab:
         t0 = time.monotonic()
         proc = subprocess.Popen(self.docker("python3", *self.qemu_args(), name=self.name, stdin=True),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        res = {"label": label, "console": str(log_path), "report": None, "root": None, "error": None, "probes": None}
-        buf, kernel, reported = b"", None, None
+        res = {"label": label, "console": str(log_path), "report": None, "root": None, "error": None, "probes": None, "flood": False}
+        buf, kernel, reported, loops = b"", None, None, 0
         try:
             with open(log_path, "wb", 0) as log:
                 while True:
@@ -317,6 +329,13 @@ class Lab:
                         return res
                     log.write(data)
                     buf += data
+                    loops += len(LOOP.findall(data))
+                    if loops >= 50:
+                        who = LOOP.search(buf)
+                        res["flood"] = True
+                        res["error"] = (f"log flood: '{who[2].decode() if who else '?'}' copies the kernel log back into itself; "
+                                        f"stopped the run ({len(buf) // 1024} KiB on the console)")
+                        return res
                     if not kernel and b"Starting kernel" in buf:
                         kernel = now
                     if res["probes"] is None and READY.search(buf):
@@ -390,15 +409,17 @@ class Run:
         """Boot, collect, judge. Returns the report, or None when there is none."""
         lab, a = self.lab, self.lab.args
         res = lab.boot(label, actions)
+        notes = []
         checks = [judge.Check("boot.completes", not res["error"], res["error"] or "", "")]
         report = None
-        report, part = lab.collect(res, root_part)
+        report, part = (None, None) if res["flood"] else lab.collect(res, root_part)
         if report:
             checks.append(judge.Check("boot.slot", part == root_part,
                                       "" if part == root_part else f"booted partition {part}, not {root_part}", ""))
             j = judge.Judge(report, image=a.image.rsplit("-", 1)[-1], board=a.board,
                             budget=a.boot_budget, root_part=root_part)
             checks += j.run(actions)
+            notes = j.notes
             if first:
                 checks += judge.same_device(first, report, lab.hostname)
             if "arm-slot-b" in actions:
@@ -412,11 +433,13 @@ class Run:
             if not res["error"]:
                 checks += lab.fsck()
         self.boots.append({"name": label, "title": title, "seconds": res["seconds"],
-                           "console": res["console"], "checks": checks})
+                           "console": res["console"], "notes": notes, "checks": checks})
         bad = [c for c in checks if not c.ok]
         say(f"\n== {title}: {len(checks) - len(bad)} passed, {len(bad)} failed ({res['seconds']:.0f} s)")
         for c in bad:
             say(f"  FAIL {c.gap or '-':4} {c.name}: {c.reason}")
+        for n in notes:
+            say(f"  note      {n}")
         return report if not res["error"] else None
 
     def skipped(self, label, title, why):
@@ -458,6 +481,8 @@ class Run:
             self.one(f"cut{i}", [], title)
 
     def write(self):
+        if self.lab.args.debug_mask:
+            self.skipped("debug", "debug run", "units were masked: " + " ".join(self.lab.args.debug_mask))
         lab = self.lab
         failed = sum(not c.ok for b in self.boots for c in b["checks"])
         gaps = sorted({c.gap for b in self.boots for c in b["checks"] if not c.ok and c.gap})
@@ -485,7 +510,7 @@ def main():
     p.add_argument("--board", default="kv260")
     p.add_argument("--image", default="zion-image-production")
     p.add_argument("--image-dir", help="directory with the built image (default: this checkout's build)")
-    p.add_argument("--build-dir", help="build tree with the Xilinx QEMU (default: the one IMAGE_DIR is in)")
+    p.add_argument("--build-dir", help="build tree with the Xilinx QEMU (used when IMAGE_DIR is not inside one)")
     p.add_argument("--layer", default=os.environ.get("ZION_LAYER"), help="meta-zion checkout the image was built from (for --slot-switch)")
     p.add_argument("--work", help="scratch and report directory (default: test-boot/<board>)")
     p.add_argument("--reboot", type=int, default=0, metavar="N", help="power cycle N times; identity, account and settings must survive")
@@ -499,6 +524,8 @@ def main():
     p.add_argument("--settle", type=int, default=20, help="seconds to watch the services after that")
     p.add_argument("--timeout", type=int, default=420, help="seconds for one boot including its report")
     p.add_argument("--card-gib", type=int, default=32, help="size of the emulated SD card")
+    p.add_argument("--debug-mask", action="append", default=[], metavar="UNIT",
+                   help="mask a unit in the scratch copy to look past a known fault; the run then always fails")
     p.add_argument("--kas-image", default="zion-kas:latest")
     p.add_argument("--name-prefix", default="zion-", help="for container names")
     args = p.parse_args()

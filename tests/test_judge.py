@@ -91,12 +91,25 @@ class JudgeTest(unittest.TestCase):
     def test_healthy_device_passes(self):
         self.assertEqual({}, failures(healthy()))
 
-    def test_empty_report_fails_everything_that_matters(self):
-        bad = failures({})
-        for name in ("report.complete", "system.running", "unit.instr-istate.active", "istate.spokes", "health.pass",
+    def test_missing_probes_fail(self):
+        bad = failures({"complete": "ok"})
+        for name in ("system.running", "unit.instr-istate.active", "istate.spokes", "health.pass",
                      "mount./pst", "home.partition_grown", "ports.expected_only", "http.redirects_only", "https.works",
                      "kernel.nft", "access.no_passwords", "image.no_extra_services", "journal.readable", "claim.works"):
             self.assertIn(name, bad)
+
+    def test_unfinished_report_gives_one_reason(self):
+        self.assertEqual(["report.complete"], list(failures({})))
+
+    def test_notes(self):
+        j = judge.Judge(judge.Report(healthy() | {"journal": self.add_journal(
+            entry("a.service: ProtectHostname=yes is configured, but the kernel does not support UTS namespaces, ignoring.", "a.service", 4),
+            entry("Using degraded feature set UDP instead of UDP+EDNS0 for DNS server 10.0.2.3.", prio=4),
+            entry("Using degraded feature set UDP instead of UDP+EDNS0 for DNS server 8.8.8.8.", prio=4))}))
+        j.run()
+        self.assertEqual(2, len(j.notes))
+        self.assertIn("ProtectHostname=, so these units run without it: a", j.notes[0])
+        self.assertIn("8.8.8.8", j.notes[1])
 
     def fault(self, name, gap=None, image="production", **changes):
         probes = healthy() | {k.replace("__", "."): v for k, v in changes.items()}
