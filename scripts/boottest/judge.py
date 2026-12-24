@@ -168,7 +168,8 @@ class Judge:
         jobs = self.r.lines("jobs")
         self.add("system.jobs", self.r.rc("jobs") == 0 and not [j for j in jobs if "No jobs" not in j],
                  "still queued after settling: " + "; ".join(" ".join(j.split()[1:]) for j in jobs[:4]))
-        secs = seconds(self.r.text("analyze").partition(" = ")[2].partition("\n")[0])
+        total = re.search(r"= (.+)", self.r.text("analyze"))
+        secs = seconds(total[1]) if total else None
         self.add("system.boot_time", secs is not None and secs <= self.budget,
                  (f"UNRELIABLE, {self.overload}: " if self.overload else "")
                  + f"boot took {secs:.0f} s, budget {self.budget} s (emulated); slowest: {', '.join(self.slowest(3))}" if secs
