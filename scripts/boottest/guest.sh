@@ -110,6 +110,23 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 # The harness now uses the web interface from outside (client.py). It answers
 # "done <token>" on port 7777 of the emulated gateway when it is finished.
 name0=$(cat /proc/sys/kernel/hostname)
+if [ "${TRACE:-0}" = 1 ]; then
+    # test-update --trace: which thread of the update chain waits for the disk, once a
+    # second. Kept in memory until the end, so that the trace does not wait itself.
+    pids=$(grep -lsE '/(webconfigd|instr-istate|instr-ota|zion-ota-agent|swupdate)\.service' /proc/[0-9]*/cgroup | cut -d/ -f3 | tr '\n' ' ')
+    bash -c 'while :; do
+        read -r up _ < /proc/uptime
+        for t in $(for p in $0; do echo /proc/$p/task/*; done); do
+            { read -r s < $t/stat; } 2>/dev/null || continue
+            r=${s##*) }
+            [ "${r%% *}" = D ] || continue
+            read -r c < $t/comm; read -r w < $t/wchan
+            echo "$up ${t#/proc/} $c $w $(tr "\n" "<" < $t/stack 2>/dev/null)"
+        done
+        sleep 1
+    done' "$pids" > /run/zion-boottest-trace 2>&1 &
+    trace=$!
+fi
 echo > /dev/console
 echo "ZION-BOOT-TEST ready=$n" > /dev/console
 t=0
@@ -117,6 +134,7 @@ until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/
     sleep 2; t=$((t + 2))
 done
 echo $t > "$O/operator_wait"
+[ -z "${trace:-}" ] || { kill $trace; cp /run/zion-boottest-trace "$O/trace"; }
 p setup_code_after ls /pst/webconfig/setup-code
 
 for action in $ACTIONS; do

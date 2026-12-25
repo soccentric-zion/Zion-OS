@@ -61,11 +61,12 @@ class Lab(test_boot.Lab):
     def __init__(self, args):
         super().__init__(args)
         self.changes = []
+        self.dead_starts = []       # starts in which the emulator itself did nothing
 
     def plan(self, actions):
         super().plan(actions)
         with open(self.work / "plan", "a") as f:
-            f.write("OPERATOR_WAIT=7200\n")
+            f.write(f"OPERATOR_WAIT=7200\nTRACE={int(self.args.trace)}\n")
 
     def put(self, img, part, path, text, mode=0o644):
         """Write a root-owned file into a scratch image."""
@@ -211,9 +212,40 @@ class Device:
     """One start of the emulated device, and the operator at its web page."""
 
     def __init__(self, lab, label):
-        self.lab, self.label, self.console = lab, label, b""
+        self.lab, self.label, self.web = lab, label, None
         self.log = lab.work / f"boot-{label}.console.log"
-        self.t0, self.web = time.monotonic(), None
+        self.slowest, self.slow = 0, []     # answers to status()
+        self.power_on()
+        # The first line comes from the PMU firmware, which the emulator loads from the
+        # build tree: without it nothing of the card has run, so the card is not at fault.
+        if not self.first_byte(120):
+            self.examine(lab.work / f"boot-{label}.dead-start.txt")
+            lab.dead_starts.append(f"{label}: no byte on the console within 120 s, so the emulator was started again; "
+                                   f"its state is in boot-{label}.dead-start.txt")
+            say(f"  EMULATOR {lab.dead_starts[-1]}")
+            self.power_off()
+            self.power_on()
+
+    def examine(self, path):
+        """The state of both emulators (PMU and APU), twice, to see which threads still
+        use the CPU. Their own messages would be on the console, which is empty."""
+        look = ("date; ps -eLo pid,tid,stat,wchan:24,time,args --cols 150; ls -ls /tmp/tmp*; "
+                "for p in $(pgrep -f qemu-system-); do echo \"== $p\"; cat /proc/$p/status; ls -l /proc/$p/fd; done; cat /proc/net/unix")
+        with open(path, "w") as f:
+            for _ in range(2):
+                subprocess.run(["docker", "exec", self.lab.name, "bash", "-c", look], stdout=f, stderr=subprocess.STDOUT, timeout=60)
+                f.flush()
+                time.sleep(5)
+
+    def first_byte(self, seconds):
+        end = time.monotonic() + seconds
+        while not self.console and self.proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.5)
+        return bool(self.console) or self.proc.poll() is not None
+
+    def power_on(self):
+        lab = self.lab
+        self.console, self.t0 = b"", time.monotonic()
         self.proc = subprocess.Popen(lab.docker("python3", *lab.qemu_args(), name=lab.name, stdin=True),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -261,7 +293,17 @@ class Device:
         return self.call("POST", "/updates/action", {"action": action, "package_id": package_id})
 
     def status(self):
+        t0 = time.monotonic()
         code, s = self.call("GET", "/updates/status")
+        took = time.monotonic() - t0
+        self.slowest = max(self.slowest, took)
+        if took > 2:
+            line = f"{t0 - self.t0:.1f} s after power-on: status took {took:.1f} s ({s.get('phase') or s.get('error')})"
+            for path in ("/auth/whoami", "/settings", "/updates/status") if self.lab.args.trace else ():
+                t1 = time.monotonic()
+                c, _ = self.call("GET", path)
+                line += f"; then {path} {c} in {time.monotonic() - t1:.1f} s"
+            self.slow.append(line)
         if code != 200 or not s.get("available"):
             return {"phase": "?", "percent": 0, "detail": f"{code} {s.get('error')}", "slots": {}}
         return {**s, "slots": {x["name"].lower()[-1:]: x for x in s["slots"]}}
@@ -379,7 +421,9 @@ class Test:
                 seen.append(phase)
             return s["phase"] in ("awaiting-reboot", "failed", "cancelled")
         ok, s = self.device.wait_status(done, self.lab.args.install_timeout)
-        self.note(f"{name}: {' > '.join(seen)} in {time.monotonic() - t0:.0f} s")
+        self.note(f"{name}: {' > '.join(seen)} in {time.monotonic() - t0:.0f} s; slowest status answer {self.device.slowest:.1f} s")
+        for line in self.device.slow:
+            self.note(line)
         return s
 
     def restart(self, name):
@@ -635,6 +679,7 @@ def main():
     p.add_argument("--card-gib", type=int, default=32)
     p.add_argument("--debug-dropin", action="append", default=[], metavar="UNIT:OPTION=VALUE",
                    help="change a unit in the scratch copies to look past a known fault; the run then always fails")
+    p.add_argument("--trace", action="store_true", help="record which thread of the update chain waits for the disk (report-<n>/trace)")
     p.add_argument("--kas-image", default="zion-kas:latest")
     p.add_argument("--name-prefix", default="zion-", help="for container names")
     args = p.parse_args()
@@ -668,7 +713,8 @@ def main():
         if args.debug_dropin:
             test.section("debug", "debug run")
             test.check("debug.unchanged_units", False, "units were changed: " + ", ".join(args.debug_dropin))
-        info = {"kind": "update", "new_image": str(packages.files["rootfs"].resolve()), "test_only_changes": lab.changes, "cases": cases}
+        info = {"kind": "update", "new_image": str(packages.files["rootfs"].resolve()), "test_only_changes": lab.changes, "cases": cases,
+                "emulator_dead_starts": lab.dead_starts}
         return 1 if test.run.write(**info) else 0
     finally:
         if lab:
