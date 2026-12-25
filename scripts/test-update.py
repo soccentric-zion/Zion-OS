@@ -254,8 +254,7 @@ class Device:
         lab = self.lab
         self.console, self.t0, self.kernel_t0 = b"", time.monotonic(), None     # kernel_t0: uptime 0 of the device
         self.cpu, self.cpu_end = [], 0      # (arrived, judge.Cpu)
-        self.proc = subprocess.Popen(lab.docker("python3", *lab.qemu_args(), name=lab.name, stdin=True),
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.proc = lab.start_qemu()
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 

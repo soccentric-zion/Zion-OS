@@ -309,12 +309,27 @@ class Lab:
     def kill(self):
         subprocess.run(["docker", "kill", self.name], capture_output=True)
 
+    def start_qemu(self):
+        """Start the emulator. Its two halves (APU and PMU) meet on a socket, which the
+        first one creates. Started in the same instant both create it, and both wait for the
+        other for ever, before anything of the image runs. Only then start it again."""
+        for attempt in range(3):
+            proc = subprocess.Popen(self.docker("python3", *self.qemu_args(), name=self.name, stdin=True),
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if attempt == 2 or select.select([proc.stdout], [], [], 20)[0]:
+                return proc
+            sockets = subprocess.run(["docker", "exec", self.name, "cat", "/proc/net/unix"], capture_output=True, text=True).stdout
+            if not halves_missed(sockets) or select.select([proc.stdout], [], [], 0)[0]:
+                return proc
+            say("NOTE       the two halves of the emulator missed each other; nothing of the image has run. Starting it again.")
+            self.kill()
+            proc.wait()
+
     def boot(self, label, actions=(), cut_after=None):
         """Run the device once. Returns a dict; raises nothing for device faults."""
         log_path = self.work / f"boot-{label}.console.log"
         t0 = time.monotonic()
-        proc = subprocess.Popen(self.docker("python3", *self.qemu_args(), name=self.name, stdin=True),
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = self.start_qemu()
         res = {"label": label, "console": str(log_path), "report": None, "root": None, "error": None, "probes": None, "flood": False}
         # In a thread, so that the console is still read: the device would stand
         # still once the pipe is full, and a flood would go unseen.
@@ -451,6 +466,13 @@ class Lab:
             out.append(judge.Check(f"fsck.p{num}", r.returncode == 0,
                                    "" if r.returncode == 0 else f"partition {num} has errors: {'; '.join(errs[:2])[:200]}", ""))
         return out
+
+
+def halves_missed(unix_sockets):
+    """/proc/net/unix of the emulator: both halves listen on the socket and neither has called."""
+    rows = [r.split() for r in unix_sockets.splitlines() if "/qemu-rport-" in r or " qemu-rport-" in r]
+    listening = [r for r in rows if r[3] == "00010000"]
+    return len(listening) >= 2 and len(rows) == len(listening)
 
 
 def last_line(buf):
