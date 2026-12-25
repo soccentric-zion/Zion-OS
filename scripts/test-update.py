@@ -117,7 +117,10 @@ class Packages:
         self.new_key("good")
         rootfs = lab.work / "new.ext4"
         test_boot.copy_sparse(base.resolve(), rootfs)
-        self.version = lab.version(rootfs.name, None)
+        real = lab.version(rootfs.name, None)
+        self.version = lab.args.new_version or real
+        if self.version != real:
+            lab.changed(f"the version in os-release of the packages: {self.version} instead of {real or 'none'} (--new-version)")
         rootfs.unlink()
         self.old_version = lab.version("master.img", 2)
         number = lambda v: [int(n) for n in v.split(".")] if re.fullmatch(r"\d+(\.\d+)*", v) else []
@@ -147,9 +150,9 @@ class Packages:
         test_boot.copy_sparse(self.files["rootfs"].resolve(), rootfs)
         lab.inject(rootfs, None)
         lab.dropins(rootfs.name, None)
-        if version:
-            lab.set_version(rootfs.name, None, version)
         version = version or self.version
+        if version != lab.version(rootfs.name, None):
+            lab.set_version(rootfs.name, None, version)
         if edit:
             edit(rootfs.name)
         lab.tool("e2fsck", "-fy", f"/w/{rootfs.name}", ok=(0, 1))      # as clean as the build leaves it
@@ -524,7 +527,7 @@ class Test:
         self.device.wait_restart(self.lab.args.rollback_timeout, "the device did not go back by itself")
         self.check("broken.leaves_by_itself", True)
         self.note(f"restarted by itself {time.monotonic() - t0:.0f} s after power-on")
-        self.check("broken.was_running", re.search(rb"rootfs-b|mmcblk\dp3|sd[a-z]3", self.device.console), "no sign of slot b on the console")
+        self.check("broken.was_running", re.search(rb"Kernel command line:[^\r\n]* root=\S*3 ", self.device.console), "the kernel did not start with slot b")
         self.start("rolled-back", "a", self.old)
         self.healthy("rolled-back")
 
@@ -616,6 +619,7 @@ def main():
     p.add_argument("--image", default="zion-image-production")
     p.add_argument("--old-dir", required=True, dest="image_dir", help="directory with the image that runs first")
     p.add_argument("--new-dir", help="directory with the image to update to (default: this checkout's build)")
+    p.add_argument("--new-version", metavar="X.Y.Z", help="give the packages this version, to test with only one image")
     p.add_argument("--build-dir", help="build tree with the Xilinx QEMU (used when --old-dir is not inside one)")
     p.add_argument("--layer", default=os.environ.get("ZION_LAYER"), help="meta-zion checkout of the new image")
     p.add_argument("--work", help="scratch and report directory (default: test-boot/<board>-update)")
