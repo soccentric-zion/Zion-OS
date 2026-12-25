@@ -111,21 +111,25 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 # "done <token>" on port 7777 of the emulated gateway when it is finished.
 name0=$(cat /proc/sys/kernel/hostname)
 if [ "${TRACE:-0}" = 1 ]; then
-    # test-update --trace: which thread of the update chain waits for the disk, once a
-    # second. Kept in memory until the end, so that the trace does not wait itself.
-    pids=$(grep -lsE '/(webconfigd|instr-istate|instr-ota|zion-ota-agent|swupdate)\.service' /proc/[0-9]*/cgroup | cut -d/ -f3 | tr '\n' ' ')
-    bash -c 'while :; do
-        read -r up _ < /proc/uptime
-        for t in $(for p in $0; do echo /proc/$p/task/*; done); do
-            { read -r s < $t/stat; } 2>/dev/null || continue
-            r=${s##*) }
-            [ "${r%% *}" = D ] || continue
-            read -r c < $t/comm; read -r w < $t/wchan
-            echo "$up ${t#/proc/} $c $w $(tr "\n" "<" < $t/stack 2>/dev/null)"
-        done
-        sleep 1
-    done' "$pids" > /run/zion-boottest-trace 2>&1 &
+    # test-update --trace: what the threads of the update chain wait for. In memory until
+    # the end, so that the trace does not wait for the card itself. Every 2 s:
+    #   the kernel's own list of blocked tasks with their stacks (sysrq w, cheap and exact)
+    #   "T <uptime> <pid>/task/<tid> <ns running> <ns waiting for a CPU> <times run>"
+    # The T numbers only grow, so nothing between two samples is lost.
+    pids=$(grep -lsE '/(webconfigd|instr-istate|instr-ota|zion-ota-agent|swupdate)\.service' /proc/[0-9]*/cgroup | cut -d/ -f3)
+    files=$(for i in $pids; do echo "/proc/$i/task/[0-9]*/schedstat"; done)
+    for i in $pids; do echo "P $i $(cat /proc/$i/comm)"; done > /run/zion-boottest-trace
+    dmesg -n 1      # not to the slow serial console
+    cat /dev/kmsg > /run/zion-boottest-kmsg 2>/dev/null &
+    while :; do
+        up0=$(cut -d" " -f1 /proc/uptime)
+        echo w > /proc/sysrq-trigger
+        awk -v t="$up0" '{ f = substr(FILENAME, 7); sub("/schedstat$", "", f); print "T", t, f, $1, $2, $3 }' $files
+        sleep 2
+    done >> /run/zion-boottest-trace 2>/dev/null &
     trace=$!
+    # The update restarts the device: save the trace then too.
+    trap 'cat /run/zion-boottest-trace /run/zion-boottest-kmsg > "$O/trace"; sync; exit 0' TERM
 fi
 echo > /dev/console
 echo "ZION-BOOT-TEST ready=$n" > /dev/console
@@ -134,7 +138,7 @@ until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/
     sleep 2; t=$((t + 2))
 done
 echo $t > "$O/operator_wait"
-[ -z "${trace:-}" ] || { kill $trace; cp /run/zion-boottest-trace "$O/trace"; }
+[ -z "${trace:-}" ] || { kill $trace; cat /run/zion-boottest-trace /run/zion-boottest-kmsg > "$O/trace"; }
 p setup_code_after ls /pst/webconfig/setup-code
 
 for action in $ACTIONS; do

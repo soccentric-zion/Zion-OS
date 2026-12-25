@@ -50,6 +50,28 @@ class UpdateTest(unittest.TestCase):
         self.assertFalse(self.untouched(a | {"health": "trial"}, slot("b")))
         self.assertFalse(self.untouched())
 
+    def written(self, slowest, missed):
+        t = object.__new__(update.Test)
+        t.checks, t.t0, t.entry = [], 0, {"notes": []}
+        t.lab = type("Lab", (), {"args": type("Args", (), {"install_timeout": 1})})
+
+        class Device:
+            slow = []
+
+            def wait_status(self, test, seconds, every=1.0):
+                self.slowest, self.missed = slowest, missed
+                s = {"phase": "awaiting-reboot", "detail": "", "slots": {}}
+                return test(s), s
+
+        t.device = Device()
+        t.written("x")
+        return t.checks[0].ok
+
+    def test_slow_or_missing_status_is_a_fault(self):
+        self.assertTrue(self.written(4.9, 0))
+        self.assertFalse(self.written(5.1, 0))
+        self.assertFalse(self.written(1.0, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

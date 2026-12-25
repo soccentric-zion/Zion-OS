@@ -17,13 +17,14 @@ import client
 
 class Web:
     def __init__(self):
-        self.cookie, self.conn = None, None
+        self.cookie, self.conn, self.connects = None, None, 0
 
     def send(self, method, path, body, headers):
         # One connection for many requests, as a browser does: a TLS handshake
         # takes the emulated CPU about a second.
         for attempt in (1, 2):
             if not self.conn:
+                self.connects += 1
                 self.conn = http.client.HTTPSConnection(*client.HTTPS, timeout=120, context=ssl._create_unverified_context())
             try:
                 self.conn.request(method, path, body, {"host": "zion-device", **headers, **({"cookie": self.cookie} if self.cookie else {})})
@@ -79,7 +80,7 @@ for line in sys.stdin:
             out = web.upload(req["upload"])
         else:
             status, body = web.call(req["method"], req["path"], req.get("data"))
-            out = {"status": status, "body": body}
+            out = {"status": status, "body": body, "connects": web.connects}
     except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
         out = {"exception": f"{type(e).__name__}: {e}"}
     print(json.dumps(out), flush=True)

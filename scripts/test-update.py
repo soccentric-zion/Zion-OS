@@ -49,6 +49,7 @@ PUBLIC_KEY = "recipes-swupdate/zion-swupdate-config/files/swupdate-public.pem"
 BUSY = ("?", "uploading", "verifying", "preparing", "writing-rootfs", "writing-boot", "finalizing")
 BROKEN_UNIT = "instr-monitord.service"
 HQ_LINK = "/system/istate/hq-link.yaml"
+ANSWER_S = 5             # the page must not wait longer for the status while an install runs
 # Files in /pst that an update must not touch.
 KEPT = re.compile(r"^(machine-id|ssh/.*|system/istate/hq-link\.yaml|webconfig/(cert|key)\.pem)$")
 
@@ -214,7 +215,8 @@ class Device:
     def __init__(self, lab, label):
         self.lab, self.label, self.web = lab, label, None
         self.log = lab.work / f"boot-{label}.console.log"
-        self.slowest, self.slow = 0, []     # answers to status()
+        self.slowest, self.slow, self.missed = 0, [], 0     # answers to status()
+        self.connects = 0
         self.power_on()
         # The first line comes from the PMU firmware, which the emulator loads from the
         # build tree: without it nothing of the card has run, so the card is not at fault.
@@ -287,24 +289,28 @@ class Device:
 
     def call(self, method, path, data=None):
         r = self.ask({"method": method, "path": path, "data": data})
+        self.connects = r.get("connects", 0)
         return (0, {"error": r["exception"]}) if "exception" in r else (r["status"], r["body"])
 
     def action(self, action, package_id=""):
         return self.call("POST", "/updates/action", {"action": action, "package_id": package_id})
 
     def status(self):
-        t0 = time.monotonic()
+        t0, connects = time.monotonic(), self.connects
         code, s = self.call("GET", "/updates/status")
         took = time.monotonic() - t0
         self.slowest = max(self.slowest, took)
         if took > 2:
             line = f"{t0 - self.t0:.1f} s after power-on: status took {took:.1f} s ({s.get('phase') or s.get('error')})"
+            if self.connects > connects:
+                line += ", with a new connection"
             for path in ("/auth/whoami", "/settings", "/updates/status") if self.lab.args.trace else ():
                 t1 = time.monotonic()
                 c, _ = self.call("GET", path)
                 line += f"; then {path} {c} in {time.monotonic() - t1:.1f} s"
             self.slow.append(line)
         if code != 200 or not s.get("available"):
+            self.missed += 1
             return {"phase": "?", "percent": 0, "detail": f"{code} {s.get('error')}", "slots": {}}
         return {**s, "slots": {x["name"].lower()[-1:]: x for x in s["slots"]}}
 
@@ -415,15 +421,20 @@ class Test:
 
     def written(self, name):
         seen, t0 = [], time.monotonic()
+        self.device.slowest, self.device.slow, self.device.missed = 0, [], 0
         def done(s):
             phase = s["phase"] if s["phase"] != "?" else f"(no answer: {s['detail'][:120]})"
             if phase not in seen:
                 seen.append(phase)
             return s["phase"] in ("awaiting-reboot", "failed", "cancelled")
         ok, s = self.device.wait_status(done, self.lab.args.install_timeout)
-        self.note(f"{name}: {' > '.join(seen)} in {time.monotonic() - t0:.0f} s; slowest status answer {self.device.slowest:.1f} s")
-        for line in self.device.slow:
+        self.note(f"{name}: {' > '.join(seen)} in {time.monotonic() - t0:.0f} s")
+        d = self.device
+        for line in d.slow:
             self.note(line)
+        self.check(f"{name}.status_answers", d.slowest <= ANSWER_S and not d.missed,
+                   f"the slowest status answer took {d.slowest:.1f} s (allowed {ANSWER_S} s), {d.missed} came without a status")
+        self.note(f"{name}: slowest status answer {d.slowest:.1f} s")
         return s
 
     def restart(self, name):
@@ -431,6 +442,11 @@ class Test:
         # The answer may be lost when the device goes down at once.
         self.check(f"{name}.reboot", code in (0, 200), f"{code} {r}")
         self.device.wait_restart(180, "the device did not restart")
+        if self.lab.args.trace:
+            out = self.lab.debugfs("disk.img", 2, ["ls -p /zion-boottest"])
+            n = max([int(m) for m in re.findall(r"/report-(\d+)/", out)], default=0)
+            (self.lab.work / f"trace-{name}.txt").write_text(self.lab.debugfs("disk.img", 2, [f"cat /zion-boottest/report-{n}/trace"]))
+            self.note(f"trace: {self.lab.work}/trace-{name}.txt")
 
     def untouched(self, name):
         ok, s = self.device.wait_status(lambda s: s["phase"] not in BUSY, 60)
@@ -679,7 +695,7 @@ def main():
     p.add_argument("--card-gib", type=int, default=32)
     p.add_argument("--debug-dropin", action="append", default=[], metavar="UNIT:OPTION=VALUE",
                    help="change a unit in the scratch copies to look past a known fault; the run then always fails")
-    p.add_argument("--trace", action="store_true", help="record which thread of the update chain waits for the disk (report-<n>/trace)")
+    p.add_argument("--trace", action="store_true", help="record what the threads of the update chain wait for, disk or CPU (trace-<case>.txt)")
     p.add_argument("--kas-image", default="zion-kas:latest")
     p.add_argument("--name-prefix", default="zion-", help="for container names")
     args = p.parse_args()

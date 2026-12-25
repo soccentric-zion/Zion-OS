@@ -304,6 +304,11 @@ make test-update kv260 OLD_IMAGE_DIR=<older image> TEST_UPDATE_ARGS="--cases upd
 | `corrupt` | one wrong byte, or a package that breaks while slot B is written: the install fails with a reason, the running slot stays |
 | `update` | trial start, health PASS, confirmed by itself; account, setting, identity, pairing kept |
 
+During each install the status of the update page is asked for once a second; an
+answer over 5 s, or one without a status, is a fault. `--trace` in
+`TEST_UPDATE_ARGS` records whether the update services wait for the card or for a CPU.
+With one image only, `--new-version X.Y.Z` gives the packages a higher version.
+
 The new image needs a higher `ZION_VERSION` than the old one. Scratch copies get
 test-only changes (test unit, throw-away public key, a made-up pairing); they are
 printed and listed in `report.json` under `test_only_changes`. A restart is a
