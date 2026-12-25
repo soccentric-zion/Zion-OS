@@ -30,6 +30,25 @@ class UpdateTest(unittest.TestCase):
             update.damage(a, b)
             self.assertEqual(1, sum(x != y for x, y in zip(a.read_bytes(), b.read_bytes(), strict=True)))
 
+    def test_copy_to_another_filesystem(self):
+        shm = Path("/dev/shm")
+        with tempfile.TemporaryDirectory() as tmp:
+            if not shm.is_dir() or shm.stat().st_dev == Path(tmp).stat().st_dev:
+                self.skipTest("needs a second filesystem")
+            with tempfile.TemporaryDirectory(dir=shm) as other:
+                src, dst = Path(tmp) / "src", Path(other) / "dst"
+                with open(src, "wb") as f:          # data, a hole, data
+                    f.write(b"a" * 100_000)
+                    f.seek(5_000_000)
+                    f.write(b"b" * 100_000)
+                    f.truncate(6_000_000)
+                update.test_boot.copy_sparse(src, dst)
+                self.assertEqual(src.read_bytes(), dst.read_bytes())
+                self.assertLess(dst.stat().st_blocks * 512, 1_000_000)
+                part = Path(other) / "part"
+                update.test_boot.copy_sparse(src, part, 4_999_000, size=2_000)
+                self.assertEqual(src.read_bytes()[4_999_000:5_001_000], part.read_bytes())
+
     def test_identity_files(self):
         for f in ("machine-id", "ssh/ssh_host_ed25519_key", "system/istate/hq-link.yaml", "webconfig/key.pem"):
             self.assertTrue(update.KEPT.match(f), f)

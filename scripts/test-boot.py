@@ -17,6 +17,7 @@ also lose or tear what it had acknowledged.
 """
 import argparse
 import bz2
+import errno
 import json
 import os
 import random
@@ -88,8 +89,14 @@ def copy_sparse(src, dst, src_offset=0, dst_offset=0, size=None):
                 break
             pos = min(os.lseek(s.fileno(), start, os.SEEK_HOLE), end)
             while start < pos:
-                n = os.copy_file_range(s.fileno(), d.fileno(), min(pos - start, 1 << 30), start,
-                                       start - src_offset + dst_offset)
+                count, to = min(pos - start, 1 << 30), start - src_offset + dst_offset
+                try:
+                    n = os.copy_file_range(s.fileno(), d.fileno(), count, start, to)
+                except OSError as e:
+                    if e.errno != errno.EXDEV:
+                        raise
+                    os.lseek(d.fileno(), to, os.SEEK_SET)       # another filesystem
+                    n = os.sendfile(d.fileno(), s.fileno(), start, count)
                 if n == 0:
                     raise TestError(f"short copy of {src}")
                 start += n
