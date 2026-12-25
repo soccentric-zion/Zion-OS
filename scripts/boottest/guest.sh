@@ -244,6 +244,11 @@ test -e /dev/disk/by-partlabel/home
 CASES
 [ -z "$rundir" ] || rmdir "$rundir"
 
+# What logmanager must have stored by now: it reads every 2 s.
+p journal_warnings journalctl -b -q --no-pager -o short --priority=warning
+sleep 10
+p stored_warnings tail -c 1000000 /pst/state/logs/journal-system.log
+
 # Last, so that it covers everything above.
 PT=90
 p journal journalctl -b --no-pager -o json \

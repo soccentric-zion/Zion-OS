@@ -250,6 +250,19 @@ def poll(asked, took=0.2, answered=True, phase="writing-rootfs", percent=10):
     return judge.Poll(asked, took, answered, phase, percent)
 
 
+class SystemWarnings(unittest.TestCase):
+    def test_every_warning_is_stored(self):
+        a, b = "Dec 25 05:39:25 zion-1 kernel: one", "Dec 25 05:39:26 zion-1 chronyd[7]: two"
+        old = "1\tjournal-system\tWARNING\tDec 24 01:00:00 zion-1 kernel: one\n"
+        stored = lambda *lines: old + "".join(f"2\tjournal-system\tWARNING\t{l}\n" for l in lines)
+        check = lambda journal, store: judge.warnings_stored("x", judge.Report({"journal_warnings": "\n".join(journal), "stored_warnings": store}))
+        self.assertTrue(check([a, b, b], stored(a, b, b)).ok)
+        self.assertIn("1 of 3", check([a, b, b], stored(a, b)).reason)
+        self.assertIn("2 of 2", check([a, b], old).reason)      # only what an earlier start stored
+        self.assertFalse(check([a], "").ok)
+        self.assertFalse(check([], old).ok)
+
+
 class StatusAnswers(unittest.TestCase):
     def answers(self, polls, cpu):
         return judge.status_answers("x", polls, cpu, 5)

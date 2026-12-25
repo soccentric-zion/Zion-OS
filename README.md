@@ -305,7 +305,7 @@ make test-update kv260 OLD_IMAGE_DIR=<older image> TEST_UPDATE_ARGS="--cases upd
 | `power-cut` | the power fails while slot B is written: the old system starts again |
 | `broken` | a required service of the new image fails: the device goes back by itself |
 | `corrupt` | one wrong byte, or a package that breaks while slot B is written: the install fails with a reason, the running slot stays |
-| `update` | trial start, health PASS, confirmed by itself; account, setting, identity, pairing kept |
+| `update` | trial start, health PASS, confirmed by itself; account, setting, identity, pairing kept; system warnings stored by logmanager |
 
 During each install the status of the update page is asked for once a second.
 `<case>.status_answers` judges the time: an answer over 5 s, or one without a status, is a

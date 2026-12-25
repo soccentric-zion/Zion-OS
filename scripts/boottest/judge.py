@@ -188,6 +188,17 @@ def status_kept(name, polls):
     return Check(name, not wrong, "; ".join(wrong[:5]), "G15")
 
 
+def warnings_stored(name, report):
+    """logmanager's source journal-system holds each warning line of this start, as often as the journal."""
+    want = Counter(l for l in report.lines("journal_warnings") if l.strip())
+    have = Counter(l.split("\t", 3)[3] for l in report.lines("stored_warnings") if l.count("\t") >= 3)
+    lost = want - have
+    text = "" if want else "the journal has no warnings, or they could not be read"
+    if lost:
+        text = f"{lost.total()} of {want.total()} system warnings of this start are not in logmanager's journal-system: " + "; ".join(l[:120] for l in list(lost)[:4])
+    return Check(name, not text, text, "G15")
+
+
 def show_blocks(text):
     """`systemctl show` output for several units -> {id: {property: value}}."""
     units = {}

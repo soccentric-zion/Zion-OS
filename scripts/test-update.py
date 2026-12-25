@@ -661,6 +661,7 @@ class Test:
         checks.append(judge.Check(f"{label}.no_permission_denied", not denied, "; ".join(denied[:4]), "G15"))
         lost = [l for l in report.lines("pst_files") if "|UNKNOWN|" in l]
         checks.append(judge.Check(f"{label}.pst_owners_known", report.lines("pst_files") and not lost, "files of nobody in /pst: " + "; ".join(lost[:4]), "G15"))
+        checks.append(judge.warnings_stored(f"{label}.system_warnings", report))
         now = self.identity()
         wrong = sorted(k for k in self.kept if now.get(k) != self.kept[k])
         checks.append(judge.Check(f"{label}.identity_files", not wrong, "changed or missing in /pst: " + ", ".join(wrong), "G15"))
