@@ -1,0 +1,9 @@
+# Added to the board file by `make cve`: known vulnerabilities per recipe.
+header:
+  version: 14
+
+local_conf_header:
+  cve: |
+    INHERIT += "cve-check"
+    CVE_CHECK_FORMAT_TEXT = "0"
+    CVE_CHECK_SHOW_WARNINGS = "0"

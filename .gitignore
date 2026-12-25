@@ -1,5 +1,6 @@
 # ─── Yocto build output ───────────────────────────────────────────────────────
 build/
+build-cve/
 sstate-cache/
 downloads/
 

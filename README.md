@@ -223,6 +223,7 @@ make lint                  Makefile, kas YAML and shell script sanity
 make test                  Host prerequisite check (docker, curl, openssl, ...)
 make check-board [BOARD]   Board config validation (no arg: list all boards)
 make validate [BOARD]      OTA/signing/security invariants (scripts/validate.sh)
+make cve kv260             Known vulnerabilities of the packages in a built image
 make test-scripts          Tests of the scripts in this repo
 make test-boot [BOARD]     Boot the built image in QEMU and check it
 make test-update [BOARD]   Update an older image to the built one in QEMU

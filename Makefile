@@ -40,7 +40,7 @@ endif
 #   make shell kv260
 # This block MUST appear before the BOARD default and KAS_CONFIG / MACHINE
 # definitions so those variables are derived from the correct board name.
-_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot test-device-hq test-update release
+_BOARD_TARGETS := image build rebuild-image sdk esdk sdk-image esdk-image shell swu flash check-board validate test-wiring test-boot test-device-hq test-update release cve
 
 ifneq ($(filter $(_BOARD_TARGETS),$(firstword $(MAKECMDGOALS))),)
   _BOARD_ARG := $(word 2,$(MAKECMDGOALS))
@@ -157,7 +157,7 @@ _ESDK_IMAGE_TAG  := $(lastword  $(subst :, ,$(ESDK_IMAGE)))
         kas-container-script shell test-wiring flash sdk esdk swu \
         deploy-images deploy-sdk deploy-esdk deploy-swu \
         clean clean-build clean-docker clean-all \
-        check-board lint test test-scripts test-boot test-device-hq test-update validate release \
+        check-board lint test test-scripts test-boot test-device-hq test-update validate release cve cve-scan \
         completion help
 
 all: build
@@ -363,6 +363,21 @@ release: ## Build, sign and test a release  ZION_VERSION=x.y.z [META_ZION_REV=..
 	 cp -L "$(IMAGES_DIR)/$(RELEASE_IMAGE)-$(MACHINE).rootfs.spdx.tar.zst" "$$tmp/"; \
 	 (cd "$$tmp" && sha256sum * > SHA256SUMS); \
 	 chmod 755 "$$tmp"; mv -T "$$tmp" "$(RELEASE_DIR)"; echo "Release: $(RELEASE_DIR)"
+
+## Every recipe is looked up in the NVD; the first run downloads that database.
+## Has its own build directory, so image builds keep their state.
+CVE_BUILD_DIR ?= $(CURDIR)/build-cve
+cve: ensure-image kas-container-script ## Known vulnerabilities of the packages in a built image  [CVE_IMAGE=...]
+	@test -e "$(IMAGES_DIR)/$(CVE_IMAGE)-$(MACHINE).rootfs.manifest" || { echo "ERROR: build $(CVE_IMAGE) first"; exit 1; }
+	@mkdir -p $(CVE_BUILD_DIR) $(DL_DIR) $(SSTATE_DIR)
+	$(MAKE) --no-print-directory cve-scan BUILD_DIR=$(CVE_BUILD_DIR) CVE_IMAGE=$(CVE_IMAGE)
+	python3 scripts/cve-report.py --summary $(CVE_BUILD_DIR)/tmp/log/cve/cve-summary.json \
+	    --manifest "$(IMAGES_DIR)/$(CVE_IMAGE)-$(MACHINE).rootfs.manifest" \
+	    --pkgdata $(BUILD_DIR)/tmp/pkgdata/$(MACHINE) --output $(CVE_BUILD_DIR)/cve-$(BOARD).json
+
+CVE_IMAGE ?= zion-image-production
+cve-scan:
+	$(KAS_RUN) shell $(KAS_UPDATE) $(KAS_CONFIG):kas/cve.yaml -c "bitbake --runall=cve_check $(CVE_IMAGE)"
 
 ## Flash to SD card.  Usage: make flash kv260 DEVICE=/dev/sdX
 flash: ## Flash SD card  (requires DEVICE=/dev/sdX)
