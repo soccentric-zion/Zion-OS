@@ -17,6 +17,8 @@ chain. Boot/OTA behavior on real silicon
 still requires a staged hardware test, but every build-stage artifact path
 is exercised by the build itself.
 
+To set up and use a device, see the [operator guide](docs/OPERATOR_GUIDE.md).
+
 ## Feature Status
 
 | # | Name / Description | Implemented? | Verified by |
