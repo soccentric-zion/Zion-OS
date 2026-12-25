@@ -72,10 +72,10 @@ class UpdateTest(unittest.TestCase):
     def written(self, slowest, missed):
         t = object.__new__(update.Test)
         t.checks, t.t0, t.entry = [], 0, {"notes": []}
-        t.lab = type("Lab", (), {"args": type("Args", (), {"install_timeout": 1})})
+        t.lab = type("Lab", (), {"args": type("Args", (), {"install_timeout": 1, "poll": 1})})
 
         class Device:
-            slow = []
+            slow, t0, kernel_t0 = [], 0, None
 
             def wait_status(self, test, seconds, every=1.0):
                 self.slowest, self.missed = slowest, missed

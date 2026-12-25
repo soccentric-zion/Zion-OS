@@ -310,6 +310,9 @@ make test-update kv260 OLD_IMAGE_DIR=<older image> TEST_UPDATE_ARGS="--cases upd
 During each install the status of the update page is asked for once a second; an
 answer over 5 s, or one without a status, is a fault. `--trace` in
 `TEST_UPDATE_ARGS` records whether the update services wait for the card or for a CPU.
+It also counts the CPU time of each CPU and process. Under heavy card writes QEMU stops
+its emulated CPUs for much of the time; a slow answer in the emulator alone does not
+show that a board is slow.
 With one image only, `--new-version X.Y.Z` gives the packages a higher version.
 
 The new image needs a higher `ZION_VERSION` than the old one. Scratch copies get

@@ -67,7 +67,7 @@ class Lab(test_boot.Lab):
     def plan(self, actions):
         super().plan(actions)
         with open(self.work / "plan", "a") as f:
-            f.write(f"OPERATOR_WAIT=7200\nTRACE={int(self.args.trace)}\n")
+            f.write(f"OPERATOR_WAIT=7200\nTRACE={dict(off=0, full=1, light=2)[self.args.trace]}\n")
 
     def put(self, img, part, path, text, mode=0o644):
         """Write a root-owned file into a scratch image."""
@@ -247,7 +247,7 @@ class Device:
 
     def power_on(self):
         lab = self.lab
-        self.console, self.t0 = b"", time.monotonic()
+        self.console, self.t0, self.kernel_t0 = b"", time.monotonic(), None     # kernel_t0: uptime 0 of the device
         self.proc = subprocess.Popen(lab.docker("python3", *lab.qemu_args(), name=lab.name, stdin=True),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -258,6 +258,8 @@ class Device:
             while data := os.read(self.proc.stdout.fileno(), 65536):
                 log.write(data)
                 self.console += data
+                if not self.kernel_t0 and b"Booting Linux on physical" in self.console:
+                    self.kernel_t0 = time.monotonic()
 
     def wait_console(self, pattern, seconds, what):
         end = time.monotonic() + seconds
@@ -301,10 +303,10 @@ class Device:
         took = time.monotonic() - t0
         self.slowest = max(self.slowest, took)
         if took > 2:
-            line = f"{t0 - self.t0:.1f} s after power-on: status took {took:.1f} s ({s.get('phase') or s.get('error')})"
+            line = f"{t0 - (self.kernel_t0 or self.t0):.1f} s after the kernel start: status took {took:.1f} s ({s.get('phase') or s.get('error')})"
             if self.connects > connects:
                 line += ", with a new connection"
-            for path in ("/auth/whoami", "/settings", "/updates/status") if self.lab.args.trace else ():
+            for path in ("/auth/whoami", "/settings", "/updates/status") if self.lab.args.trace == "full" else ():
                 t1 = time.monotonic()
                 c, _ = self.call("GET", path)
                 line += f"; then {path} {c} in {time.monotonic() - t1:.1f} s"
@@ -427,7 +429,9 @@ class Test:
             if phase not in seen:
                 seen.append(phase)
             return s["phase"] in ("awaiting-reboot", "failed", "cancelled")
-        ok, s = self.device.wait_status(done, self.lab.args.install_timeout)
+        start = t0 - (self.device.kernel_t0 or self.device.t0)
+        ok, s = self.device.wait_status(done, self.lab.args.install_timeout, every=self.lab.args.poll)
+        self.note(f"{name}: install from {start:.1f} to {start + time.monotonic() - t0:.1f} s after the kernel start")
         self.note(f"{name}: {' > '.join(seen)} in {time.monotonic() - t0:.0f} s")
         d = self.device
         for line in d.slow:
@@ -442,7 +446,7 @@ class Test:
         # The answer may be lost when the device goes down at once.
         self.check(f"{name}.reboot", code in (0, 200), f"{code} {r}")
         self.device.wait_restart(180, "the device did not restart")
-        if self.lab.args.trace:
+        if self.lab.args.trace != "off":
             out = self.lab.debugfs("disk.img", 2, ["ls -p /zion-boottest"])
             n = max([int(m) for m in re.findall(r"/report-(\d+)/", out)], default=0)
             (self.lab.work / f"trace-{name}.txt").write_text(self.lab.debugfs("disk.img", 2, [f"cat /zion-boottest/report-{n}/trace"]))
@@ -695,7 +699,9 @@ def main():
     p.add_argument("--card-gib", type=int, default=32)
     p.add_argument("--debug-dropin", action="append", default=[], metavar="UNIT:OPTION=VALUE",
                    help="change a unit in the scratch copies to look past a known fault; the run then always fails")
-    p.add_argument("--trace", action="store_true", help="record what the threads of the update chain wait for, disk or CPU (trace-<case>.txt)")
+    p.add_argument("--trace", nargs="?", choices=("off", "light", "full"), const="full", default="off",
+                   help="record who uses the CPUs and what the threads of the update chain wait for, disk or CPU (trace-<case>.txt)")
+    p.add_argument("--poll", type=float, default=1.0, help="seconds between two questions for the status during an install")
     p.add_argument("--kas-image", default="zion-kas:latest")
     p.add_argument("--name-prefix", default="zion-", help="for container names")
     args = p.parse_args()

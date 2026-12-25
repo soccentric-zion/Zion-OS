@@ -110,22 +110,43 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 # The harness now uses the web interface from outside (client.py). It answers
 # "done <token>" on port 7777 of the emulated gateway when it is finished.
 name0=$(cat /proc/sys/kernel/hostname)
-if [ "${TRACE:-0}" = 1 ]; then
-    # test-update --trace: what the threads of the update chain wait for. In memory until
-    # the end, so that the trace does not wait for the card itself. Every 2 s:
+if [ "${TRACE:-0}" != 0 ]; then
+    # test-update --trace: who uses the CPUs, and what the threads of the update chain
+    # wait for. In memory until the end, so that the trace does not wait for the card itself.
+    # Every 20 s (TRACE=2, light, does nothing else, to see what the full trace costs):
+    #   "C <uptime> cpu<n> <the counters of /proc/stat>"
+    #   "A <uptime> <pid> <name> <user> <system> <the same of ended children>", 10 ms units
+    # Every 2 s, in the light trace every 20 s:
     #   the kernel's own list of blocked tasks with their stacks (sysrq w, cheap and exact)
     #   "T <uptime> <pid>/task/<tid> <ns running> <ns waiting for a CPU> <times run>"
     # The T numbers only grow, so nothing between two samples is lost.
     pids=$(grep -lsE '/(webconfigd|instr-istate|instr-ota|zion-ota-agent|swupdate)\.service' /proc/[0-9]*/cgroup | cut -d/ -f3)
     files=$(for i in $pids; do echo "/proc/$i/task/[0-9]*/schedstat"; done)
     for i in $pids; do echo "P $i $(cat /proc/$i/comm)"; done > /run/zion-boottest-trace
+    for u in instr-istate instr-ota zion-ota-agent webconfigd swupdate; do
+        echo "U $u $(systemctl show -p Nice,CPUWeight,CPUQuotaPerSecUSec $u.service | tr '\n' ' ')" \
+            "cpu.stat: $(tr '\n' ' ' < /sys/fs/cgroup/system.slice/$u.service/cpu.stat)"
+    done >> /run/zion-boottest-trace 2>&1
+    echo "U controllers: $(cat /sys/fs/cgroup/cgroup.controllers)" >> /run/zion-boottest-trace
     dmesg -n 1      # not to the slow serial console
     cat /dev/kmsg > /run/zion-boottest-kmsg 2>/dev/null &
+    [ "$TRACE" = 1 ] && every=2 || every=20
+    last=-20
     while :; do
         up0=$(cut -d" " -f1 /proc/uptime)
-        echo w > /proc/sysrq-trigger
-        awk -v t="$up0" '{ f = substr(FILENAME, 7); sub("/schedstat$", "", f); print "T", t, f, $1, $2, $3 }' $files
-        sleep 2
+        if [ $((${up0%.*} - last)) -ge 20 ]; then
+            last=${up0%.*}
+            awk -v t="$up0" '/^cpu/ { print "C", t, $0 }' /proc/stat
+            # grep, because awk stops at the first process that has just ended
+            grep -hs . /proc/[0-9]*/stat | awk -v t="$up0" '{ n = $0; sub(/^[0-9]+ \(/, "", n); sub(/\)[^)]*$/, "", n); gsub(/ /, "_", n)
+                p = $1; sub(/^.*\) /, ""); print "A", t, p, n, $12, $13, $14, $15 }'
+            for i in $(grep -lsE '/(instr-monitord|zion-healthcheck|fancontrol)\.service' /proc/[0-9]*/cgroup | cut -d/ -f3); do
+                echo "K $up0 $i $(tr '\0' ' ' < /proc/$i/cmdline)"
+            done
+        fi
+        [ "$TRACE" = 1 ] && echo w > /proc/sysrq-trigger
+        grep -s . $files | awk -v t="$up0" '{ f = substr($1, 7); n = f; sub("/schedstat:.*$", "", f); sub("^.*:", "", n); print "T", t, f, n, $2, $3 }'
+        sleep $every
     done >> /run/zion-boottest-trace 2>/dev/null &
     trace=$!
     # The update restarts the device: save the trace then too.
