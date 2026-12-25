@@ -50,6 +50,8 @@ PUBLIC_KEY = "recipes-swupdate/zion-swupdate-config/files/swupdate-public.pem"
 BUSY = ("?", *judge.STEPS)
 BROKEN_UNIT = "instr-monitord.service"
 HQ_LINK = "/system/istate/hq-link.yaml"
+# Changed by the operator although the image has a default for it, in the logmanager document.
+OWN_BUDGET = 48 << 20
 ANSWER_S = 5             # the page must not wait longer for the status while an install runs
 # What guest.sh writes every 2 s: uptime, number of CPUs, the counters of the "cpu" line in /proc/stat
 CPU_LINE = re.compile(rb"ZION-CPU ([\d.]+) (\d+)((?: \d+){8}) end[\r\n]")
@@ -417,8 +419,14 @@ class Test:
         self.running(label, slot, version, confirmed)
         code, r = d.call("GET", "/settings")
         self.check(f"{label}.setting", code == 200 and r["settings"].get("hostname") == self.lab.hostname, f"{code} {str(r)[:200]}")
+        self.changed_default(label)
         code, r = d.call("GET", "/hq/link")
         self.check(f"{label}.pairing", code == 200 and all(r.get(k) == v for k, v in self.link.items()), f"{code} {r}")
+
+    def changed_default(self, label):
+        code, r = self.device.call("GET", "/logs/config")
+        self.check(f"{label}.changed_default", code == 200 and r.get("budget_bytes") == OWN_BUDGET,
+                   f"the operator set budget_bytes to {OWN_BUDGET}: {code} {str(r)[:200]}")
 
     def running(self, label, slot, version, confirmed=True):
         other = "b" if slot == "a" else "a"
@@ -512,6 +520,9 @@ class Test:
                 break
             time.sleep(2)
         self.check("old.setting", code == 200, f"{code} {r}", essential=True)
+        code, r = d.call("PUT", "/logs/config", {"budget_bytes": OWN_BUDGET})
+        self.check("old.change_default", code in (200, 202), f"{code} {r}", essential=True)
+        self.changed_default("old")
         self.running("old", "a", self.old)
         self.first, _ = self.lab.collect(d.shut_down(), 2)
         self.lab.put("disk.img", 4, HQ_LINK, json.dumps({**self.link, "ca_pem": "", "credential": secrets.token_hex(16),
@@ -618,6 +629,9 @@ class Test:
         self.check("broken.was_running", re.search(rb"Kernel command line:[^\r\n]* root=\S*3 ", self.device.console), "the kernel did not start with slot b")
         self.start("rolled-back", "a", self.old)
         self.healthy("rolled-back")
+        # The new system had its hands on the configuration in /pst: the old one must still accept it.
+        report, _ = self.lab.collect(self.device.shut_down(), 2)
+        self.add(judge.daemons_configured("rolled-back.daemons_configured", report))
 
     def case_update(self, good):
         self.section("update", f"update from {self.old} to {self.packages.version}")
@@ -661,6 +675,7 @@ class Test:
         checks.append(judge.Check(f"{label}.no_permission_denied", not denied, "; ".join(denied[:4]), "G15"))
         lost = [l for l in report.lines("pst_files") if "|UNKNOWN|" in l]
         checks.append(judge.Check(f"{label}.pst_owners_known", report.lines("pst_files") and not lost, "files of nobody in /pst: " + "; ".join(lost[:4]), "G15"))
+        checks.append(judge.daemons_configured(f"{label}.daemons_configured", report))
         checks.append(judge.warnings_stored(f"{label}.system_warnings", report))
         now = self.identity()
         wrong = sorted(k for k in self.kept if now.get(k) != self.kept[k])

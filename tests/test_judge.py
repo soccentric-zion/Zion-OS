@@ -263,6 +263,22 @@ class SystemWarnings(unittest.TestCase):
         self.assertFalse(check([], old).ok)
 
 
+class DaemonsConfigured(unittest.TestCase):
+    def check(self, *log, down=()):
+        spokes = [{"name": s, "state": "ready", "live": s not in down} for s in judge.SPOKES]
+        probes = {"spokes": json.dumps({"ok": True, "data": spokes}), "journal": "\n".join(json.dumps(e) for e in log)}
+        return judge.daemons_configured("x", judge.Report(probes))
+
+    def test_every_daemon_accepted_its_configuration(self):
+        took = [{"MESSAGE": f"2026-12-25T07:17:53Z INFO {s}: config applied, revision 1", "_SYSTEMD_UNIT": f"instr-{s}.service"} for s in judge.SPOKES]
+        self.assertTrue(self.check(*took).ok)
+        self.assertIn("telemetry did not take", self.check(*took[:-1]).reason)
+        self.assertIn("ota is not ready", self.check(*took, down=("ota",)).reason)
+        no = {"MESSAGE": "2026-12-25T07:17:54Z ERROR istate: config rejected by logmanager: bad level", "_SYSTEMD_UNIT": "instr-istate.service"}
+        self.assertIn("rejected by logmanager: bad level", self.check(*took, no).reason)
+        self.assertFalse(judge.daemons_configured("x", judge.Report({})).ok)
+
+
 class StatusAnswers(unittest.TestCase):
     def answers(self, polls, cpu):
         return judge.status_answers("x", polls, cpu, 5)

@@ -199,6 +199,25 @@ def warnings_stored(name, report):
     return Check(name, not text, text, "G15")
 
 
+def daemons_configured(name, report):
+    """Every device daemon answers, and accepted every configuration it was sent in this start."""
+    wrong = []
+    try:
+        spokes = {s["name"]: s for s in json.loads(report.text("spokes"))["data"]}
+    except (ValueError, KeyError, TypeError):
+        spokes = {}
+    log = [(unit_of(e), e["MESSAGE"]) for e in report.journal()]
+    for s in SPOKES:
+        if spokes.get(s, {}).get("state") != "ready" or not spokes[s].get("live"):
+            wrong.append(f"{s} is not ready")
+        said = [("applied", m) for u, m in log if u == f"instr-{s}" and f"{s}: config applied" in m]
+        said += [("rejected", m) for u, m in log if u == "instr-istate" and f"config rejected by {s}:" in m]
+        if not any(k == "applied" for k, _ in said):
+            wrong.append(f"{s} did not take a configuration")
+        wrong += [m for k, m in said if k == "rejected"]
+    return Check(name, not wrong, "; ".join(m[:160] for m in wrong[:5]), "G15")
+
+
 def show_blocks(text):
     """`systemctl show` output for several units -> {id: {property: value}}."""
     units = {}
