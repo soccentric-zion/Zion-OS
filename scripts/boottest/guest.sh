@@ -128,12 +128,16 @@ for action in $ACTIONS; do
         ;;
     arm-slot-b)
         # An update without swupdate: the layer's own install scripts around the
-        # root filesystem the harness already put into partition 3.
+        # root filesystem the harness already put into partition 3. pre-install.sh
+        # wipes the start of it, so that is put back, in place of writing it all.
         PT=240; psh arm_slot_b "set -e
-            bash $D/pre-install.sh
+            slot=\$(findmnt -no SOURCE /); slot=\${slot%2}3
+            dd if=\$slot of=$D/start bs=1M count=1 status=none
+            bash $D/pre-install.sh preinst
+            dd if=$D/start of=\$slot bs=1M count=1 conv=notrunc,fsync status=none
             to=/boot; [ ! -e /run/swupdate-boot ] || to=\$(readlink -f /run/swupdate-boot)
             [ \$to = /boot ] || cp /boot/Image /boot/system.dtb \$to/
-            bash $D/post-install.sh"
+            bash $D/post-install.sh postinst"
         PT=60
         ;;
     await-confirm)
