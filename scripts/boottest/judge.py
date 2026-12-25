@@ -486,7 +486,8 @@ class Judge:
             loop = addr.startswith("127.") or addr == "::1"
             seen.add((proto, port))
             if not any((proto, port) == (lp, lport) and name in (None, proc) and (loop or not lo)
-                       for lp, lport, name, lo in LISTENERS) and not (self.ivv and (proto, port) == ("tcp", 22)):
+                       for lp, lport, name, lo in LISTENERS) and not (self.ivv and (
+                           (proto, port) == ("tcp", 22) or (proto, port, proc) == ("tcp", 50052, "zion-client.service"))):
                 unexpected.append(f"{proc} on {proto} {addr}:{port}")
         self.add("ports.https_listening", ("tcp", 8443) in seen, "nothing listens on 8443")
         if self.r.rc("sockets") != 0:       # no owners: says nothing about the image

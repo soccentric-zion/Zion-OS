@@ -216,6 +216,14 @@ class JudgeTest(unittest.TestCase):
         ssh = NET["net_tcp6"] + sock("00000000000000000000000000000000:0016", "0A", 6)
         self.assertIn("? on tcp :::22", self.fault("ports.expected_only", "G29", net_tcp6=ssh))
         self.assertNotIn("ports.expected_only", failures(healthy() | {"net_tcp6": ssh}, "ivv"))
+
+    def test_the_sdk_port_is_for_the_validation_image_only(self):
+        sdk = NET["net_tcp6"] + "   5: 00000000000000000000000000000000:C384 00000000000000000000000000000000:0000 0A 0 0 0 0 0 9999\n"
+        owned = healthy()["sockets"] + "9999 zion-client.service\n"
+        self.assertNotIn("ports.expected_only", failures(healthy() | {"net_tcp6": sdk, "sockets": owned}, "ivv"))
+        self.assertIn("zion-client.service on tcp :::50052", self.fault("ports.expected_only", net_tcp6=sdk, sockets=owned))
+        # Only the client may hold it.
+        self.assertIn("ports.expected_only", failures(healthy() | {"net_tcp6": sdk}, "ivv"))
         # A port that is fine on loopback is not fine on the LAN.
         self.fault("ports.expected_only", net_udp=NET["net_udp"] + sock("00000000:0143", "07", 4))
 
