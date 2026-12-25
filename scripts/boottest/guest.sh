@@ -208,6 +208,42 @@ p hostname hostname
 psh boot_state 'cat /boot/boot_state; ls /boot'
 p units_after systemctl show -p $PROPS $UNITS
 
+# --- commands of the production test cases (automated_test_and_validation_agent) ---
+# Read-only. cmd_<i>.cmd holds the line as the case writes it, cmd_<i> what it printed.
+# sshd -T wants the directory that sshd.socket makes; SSH is off, so lend it one.
+rundir=; [ -d /run/sshd ] || { mkdir /run/sshd && rundir=/run/sshd; }
+i=0
+while IFS= read -r line; do
+    i=$((i + 1))
+    echo "$line" > "$O/cmd_$i.cmd"
+    timeout 20 sh -c "$line" > "$O/cmd_$i" 2> "$O/cmd_$i.err" < /dev/null
+    echo $? > "$O/cmd_$i.rc"
+done <<'CASES'
+sshd -T | grep -i permitrootlogin
+sshd -T | grep -i maxauthtries
+stat -c %a:%U:%G /var/log/instrumentation
+istate_ctrl status --json
+network_ctrl status --json
+monitor_ctrl status --json
+hardware_ctrl list-devices --json
+fault_ctrl stats --json
+alarm_ctrl list --json
+log_ctrl sources --json
+telemetry_ctrl list-metrics --json
+ota_ctrl status --json
+backup_ctrl list --json
+systemctl show -p RestartUSec --value zion-apud.service
+systemctl show -p WatchdogUSec --value zion-apud.service
+zion-apuctl --raw version
+test -e /dev/rpmsg_ctrl0
+test -e /sys/class/remoteproc/remoteproc0/state
+test -e /dev/disk/by-partlabel/boot
+test -e /dev/disk/by-partlabel/rootfs-a
+test -e /dev/disk/by-partlabel/rootfs-b
+test -e /dev/disk/by-partlabel/home
+CASES
+[ -z "$rundir" ] || rmdir "$rundir"
+
 # Last, so that it covers everything above.
 PT=90
 p journal journalctl -b --no-pager -o json \
