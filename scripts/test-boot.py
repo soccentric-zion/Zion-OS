@@ -454,7 +454,7 @@ class Lab:
 
 
 def last_line(buf):
-    lines = [l for l in buf.decode(errors="replace").replace("\r", "\n").split("\n") if l.strip()]
+    lines = [l for l in buf.decode(errors="replace").replace("\r", "\n").split("\n") if l.strip() and "ZION-CPU" not in l]
     return lines[-1].strip()[:160] if lines else "(none)"
 
 
@@ -557,24 +557,31 @@ class Run:
         if self.lab.args.debug_mask:
             self.skipped("debug", "debug run", "units were masked: " + " ".join(self.lab.args.debug_mask))
         lab = self.lab
-        failed = sum(not c.ok for b in self.boots for c in b["checks"])
-        gaps = sorted({c.gap for b in self.boots for c in b["checks"] if not c.ok and c.gap})
+        failed = sum(c.result == "fail" for b in self.boots for c in b["checks"])
+        open_ = [c.name for b in self.boots for c in b["checks"] if c.result == "not judged"]
+        gaps = sorted({c.gap for b in self.boots for c in b["checks"] if c.result == "fail" and c.gap})
         doc = {"board": lab.args.board, "image": lab.args.image, "image_dir": str(lab.image_dir), "seed": lab.args.seed,
-               "test_only_addition": "zion-boottest.service", "passed": not failed, "failed_checks": failed, "gaps": gaps,
-               "boots": [{**b, "checks": [c._asdict() for c in b["checks"]]} for b in self.boots], **extra}
+               "test_only_addition": "zion-boottest.service", "passed": not failed, "failed_checks": failed, "not_judged": open_, "gaps": gaps,
+               "boots": [{**b, "checks": [c.as_dict() for c in b["checks"]]} for b in self.boots], **extra}
         (lab.work / "report.json").write_text(json.dumps(doc, indent=2) + "\n")
         suites = ET.Element("testsuites", name=f"test-boot {lab.args.board}")
         for b in self.boots:
             s = ET.SubElement(suites, "testsuite", name=b["title"], time=str(b["seconds"]), tests=str(len(b["checks"])),
-                              failures=str(sum(not c.ok for c in b["checks"])))
+                              failures=str(sum(c.result == "fail" for c in b["checks"])),
+                              skipped=str(sum(c.result == "not judged" for c in b["checks"])))
             for c in b["checks"]:
                 case = ET.SubElement(s, "testcase", classname=b["name"], name=c.name)
-                if not c.ok:
+                if c.result != "ok":
                     reason = re.sub(r"[^\t\n\x20-\ud7ff\ue000-\ufffd]", "?", c.reason)
-                    ET.SubElement(case, "failure", message=f"{c.gap} {reason}".strip())
+                    if c.result == "fail":
+                        ET.SubElement(case, "failure", message=f"{c.gap} {reason}".strip())
+                    else:
+                        ET.SubElement(case, "skipped", message=reason)
         ET.ElementTree(suites).write(lab.work / "report.xml", encoding="utf-8", xml_declaration=True)
         say(f"\nreport     {lab.work}/report.json, report.xml; raw data of each boot in boot-<name>/report-<n>/")
         say(f"RESULT     {'PASS' if not failed else f'FAIL: {failed} checks failed, gaps: ' + (' '.join(gaps) or 'none known')}")
+        if open_:
+            say(f"           {len(open_)} NOT JUDGED, a real board must show it: {', '.join(open_)}")
         return failed
 
 

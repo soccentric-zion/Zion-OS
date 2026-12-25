@@ -17,7 +17,8 @@ The images are never written to. Scratch copies get test-only changes, which are
 printed and listed in the report. A restart of the device is a restart of the
 emulator on the same disk.
 
-Exit status: 0 passed, 1 the update has a fault, 2 the test could not run.
+Exit status: 0 passed (checks may be NOT JUDGED, the summary names them), 1 the update
+has a fault, 2 the test could not run.
 """
 import argparse
 import hashlib
@@ -46,10 +47,12 @@ OLDER = "0.0.1"          # for the downgrade package, below every release
 STAND_IN = "0.5.0"       # for an old image that is a development build (0.0.0)
 PUBLIC_KEY = "recipes-swupdate/zion-swupdate-config/files/swupdate-public.pem"
 # "?" is no answer: the status could not be read just then.
-BUSY = ("?", "uploading", "verifying", "preparing", "writing-rootfs", "writing-boot", "finalizing")
+BUSY = ("?", *judge.STEPS)
 BROKEN_UNIT = "instr-monitord.service"
 HQ_LINK = "/system/istate/hq-link.yaml"
 ANSWER_S = 5             # the page must not wait longer for the status while an install runs
+# What guest.sh writes every 2 s: uptime, number of CPUs, the counters of the "cpu" line in /proc/stat
+CPU_LINE = re.compile(rb"ZION-CPU ([\d.]+) (\d+)((?: \d+){8}) end[\r\n]")
 # Files in /pst that an update must not touch.
 KEPT = re.compile(r"^(machine-id|ssh/.*|system/istate/hq-link\.yaml|webconfig/(cert|key)\.pem)$")
 
@@ -67,7 +70,7 @@ class Lab(test_boot.Lab):
     def plan(self, actions):
         super().plan(actions)
         with open(self.work / "plan", "a") as f:
-            f.write(f"OPERATOR_WAIT=7200\nTRACE={dict(off=0, full=1, light=2)[self.args.trace]}\n")
+            f.write(f"OPERATOR_WAIT=7200\nCPU_LINES=1\nTRACE={dict(off=0, full=1, light=2)[self.args.trace]}\n")
 
     def put(self, img, part, path, text, mode=0o644):
         """Write a root-owned file into a scratch image."""
@@ -215,7 +218,7 @@ class Device:
     def __init__(self, lab, label):
         self.lab, self.label, self.web = lab, label, None
         self.log = lab.work / f"boot-{label}.console.log"
-        self.slowest, self.slow, self.missed = 0, [], 0     # answers to status()
+        self.polls, self.slow = [], []      # answers to status(): (asked, took, answered, phase, percent), notes
         self.connects = 0
         self.power_on()
         # The first line comes from the PMU firmware, which the emulator loads from the
@@ -248,6 +251,7 @@ class Device:
     def power_on(self):
         lab = self.lab
         self.console, self.t0, self.kernel_t0 = b"", time.monotonic(), None     # kernel_t0: uptime 0 of the device
+        self.cpu, self.cpu_end = [], 0      # (arrived, judge.Cpu)
         self.proc = subprocess.Popen(lab.docker("python3", *lab.qemu_args(), name=lab.name, stdin=True),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -260,6 +264,23 @@ class Device:
                 self.console += data
                 if not self.kernel_t0 and b"Booting Linux on physical" in self.console:
                     self.kernel_t0 = time.monotonic()
+                for m in CPU_LINE.finditer(self.console, self.cpu_end):
+                    self.cpu_end = m.end()
+                    self.cpu.append((time.monotonic(), judge.Cpu(float(m[1]), int(m[2]), sum(map(int, m[3].split())))))
+
+    def uptime(self, t):
+        """Host time -> uptime of the device. A line can only arrive late, so the quickest one is right."""
+        return t - (min(arrived - c.uptime for arrived, c in self.cpu) if self.cpu else self.kernel_t0 or self.t0)
+
+    def answers(self, name):
+        """Judge the answers to status() since self.polls was emptied."""
+        polls = [judge.Poll(self.uptime(p[0]), *p[1:]) for p in self.polls]
+        late = [p.asked + p.took for p in polls if p.took > ANSWER_S or not p.answered]
+        end = time.monotonic() + 30     # for the snapshot after the last slow answer
+        while late and time.monotonic() < end and not (self.cpu and self.cpu[-1][1].uptime >= late[-1]):
+            time.sleep(0.5)
+        return (judge.status_answers(f"{name}.status_answers", polls, [c for _, c in self.cpu], ANSWER_S),
+                judge.status_kept(f"{name}.status_kept", polls))
 
     def wait_console(self, pattern, seconds, what):
         end = time.monotonic() + seconds
@@ -301,7 +322,8 @@ class Device:
         t0, connects = time.monotonic(), self.connects
         code, s = self.call("GET", "/updates/status")
         took = time.monotonic() - t0
-        self.slowest = max(self.slowest, took)
+        answered = code == 200 and bool(s.get("available"))
+        self.polls.append((t0, took, answered, s.get("phase"), s.get("percent", 0)))
         if took > 2:
             line = f"{t0 - (self.kernel_t0 or self.t0):.1f} s after the kernel start: status took {took:.1f} s ({s.get('phase') or s.get('error')})"
             if self.connects > connects:
@@ -311,8 +333,7 @@ class Device:
                 c, _ = self.call("GET", path)
                 line += f"; then {path} {c} in {time.monotonic() - t1:.1f} s"
             self.slow.append(line)
-        if code != 200 or not s.get("available"):
-            self.missed += 1
+        if not answered:
             return {"phase": "?", "percent": 0, "detail": f"{code} {s.get('error')}", "slots": {}}
         return {**s, "slots": {x["name"].lower()[-1:]: x for x in s["slots"]}}
 
@@ -371,12 +392,15 @@ class Test:
         say(f"\n== {title}")
 
     def check(self, name, ok, reason="", essential=False):
-        self.checks.append(judge.Check(name, bool(ok), "" if ok else str(reason)[:600], "G15"))
-        self.entry["seconds"] = round(time.monotonic() - self.t0, 1)
-        say(f"  {'ok  ' if ok else 'FAIL'} {name}{'' if ok else f': {reason}'}"[:500])
+        self.add(judge.Check(name, bool(ok), "" if ok else str(reason)[:600], "G15"))
         if essential and not ok:
             raise Stop(f"{name}: {reason}")
         return ok
+
+    def add(self, c):
+        self.checks.append(c)
+        self.entry["seconds"] = round(time.monotonic() - self.t0, 1)
+        say(f"  {dict(ok='ok  ', fail='FAIL').get(c.result, 'OPEN')} {c.name}{': ' if c.reason else ''}{c.reason}"[:500])
 
     def note(self, text):
         self.entry["notes"].append(text)
@@ -423,7 +447,7 @@ class Test:
 
     def written(self, name):
         seen, t0 = [], time.monotonic()
-        self.device.slowest, self.device.slow, self.device.missed = 0, [], 0
+        self.device.polls, self.device.slow = [], []
         def done(s):
             phase = s["phase"] if s["phase"] != "?" else f"(no answer: {s['detail'][:120]})"
             if phase not in seen:
@@ -436,9 +460,9 @@ class Test:
         d = self.device
         for line in d.slow:
             self.note(line)
-        self.check(f"{name}.status_answers", d.slowest <= ANSWER_S and not d.missed,
-                   f"the slowest status answer took {d.slowest:.1f} s (allowed {ANSWER_S} s), {d.missed} came without a status")
-        self.note(f"{name}: slowest status answer {d.slowest:.1f} s")
+        for c in d.answers(name):
+            self.add(c)
+        self.note(f"{name}: slowest status answer {max(p[1] for p in d.polls):.1f} s")
         return s
 
     def restart(self, name):

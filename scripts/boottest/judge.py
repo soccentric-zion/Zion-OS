@@ -9,7 +9,20 @@ import json
 import re
 from collections import Counter, namedtuple
 
-Check = namedtuple("Check", "name ok reason gap")
+NOT_JUDGED = None        # as `ok` of a Check: neither passed nor failed, the emulator does not allow a verdict
+
+
+class Check(namedtuple("Check", "name ok reason gap")):
+    __slots__ = ()
+
+    @property
+    def result(self):
+        return "not judged" if self.ok is NOT_JUDGED else "ok" if self.ok else "fail"
+
+    def as_dict(self):
+        return {**self._asdict(), "result": self.result}
+
+
 
 SPOKES = "alarms backup faults hardware logmanager monitord networkd ota telemetry".split()
 UNITS = (["instr-istate"] + ["instr-" + s for s in SPOKES]
@@ -112,6 +125,67 @@ class Report:
             e["MESSAGE"] = msg or ""
             out.append(e)
         return out
+
+
+# -- the status answers while an update is installed (test-update) ------------------
+Poll = namedtuple("Poll", "asked took answered phase percent")      # seconds of uptime, a status came or not, what it said
+Cpu = namedtuple("Cpu", "uptime cpus ticks")                        # one snapshot of the "cpu" line of /proc/stat
+STEPS = ("uploading", "verifying", "preparing", "writing-rootfs", "writing-boot", "finalizing")
+ENDS = ("awaiting-reboot", "failed", "cancelled")
+COUNTED = 0.9           # of the CPU time; with less, the emulator and not the device was slow
+SILENT_S = 60
+
+
+def cpu_counted(cpu, start, end):
+    """The share of the CPU time around start..end that the kernel has counted as used
+    or idle; None without snapshots. The kernel counts in ticks of 10 ms, and those are
+    lost while the emulator stops a CPU that is at work."""
+    before = [c for c in cpu if c.uptime <= start]
+    after = [c for c in cpu if c.uptime >= end]
+    if not before or not after or after[0].uptime <= before[-1].uptime:
+        return None
+    a, b = before[-1], after[0]
+    return (b.ticks - a.ticks) / ((b.uptime - a.uptime) * 100 * a.cpus)
+
+
+def status_answers(name, polls, cpu, allowed):
+    """A slow or missing answer is a fault of the device, unless the emulator froze its CPUs then."""
+    late = [p for p in polls if p.took > allowed or not p.answered]
+    if not polls or not late:
+        return Check(name, bool(polls), "" if polls else "the status was never asked for", "G15")
+    shares = [cpu_counted(cpu, p.asked, p.asked + p.took) for p in late]
+    faults = [(p, s) for p, s in zip(late, shares) if s is None or s >= COUNTED]
+    if faults:
+        text = "; ".join(f"{p.took:.1f} s{'' if p.answered else ' without a status'} at {p.asked:.0f} s, "
+                         + ("CPU time not recorded" if s is None else f"{s:.0%} of the CPU time counted") for p, s in faults[:5])
+        return Check(name, False, f"{len(faults)} of {len(polls)} status answers took over {allowed} s or came without a status: {text}", "G15")
+    lost = sorted(round(100 * (1 - s)) for s in shares)
+    percent = str(lost[0]) if lost[0] == lost[-1] else f"{lost[0]} to {lost[-1]}"
+    return Check(name, NOT_JUDGED, f"not judged: the emulator froze the CPUs for {percent} % of the time around {len(late)} slow or missing "
+                 f"answers of {len(polls)} (slowest {max(p.took for p in late):.1f} s, {sum(not p.answered for p in late)} without a status)", "G15")
+
+
+def status_kept(name, polls):
+    """Whatever the emulator does: the page hears something within a minute, the
+    progress never goes back, and the install ends with a result."""
+    wrong, since, last = [], None, None
+    for p in polls:
+        since = p.asked if since is None else since
+        if p.asked + p.took - since > SILENT_S:
+            wrong.append(f"no status for {p.asked + p.took - since:.0f} s from {since:.0f} s on")
+        if not p.answered:
+            continue
+        since = None
+        if last and p.phase not in STEPS + ENDS:
+            wrong.append(f"the install was forgotten: '{p.phase}' after '{last.phase}'")
+        elif last and p.phase in STEPS and (STEPS.index(p.phase), p.percent) < (STEPS.index(last.phase), 0 if p.phase != last.phase else last.percent):
+            wrong.append(f"the progress went back from {last.phase} {last.percent} % to {p.phase} {p.percent} %")
+        if p.phase in STEPS:
+            last = p
+    answered = [p for p in polls if p.answered]
+    if not answered or answered[-1].phase not in ENDS:
+        wrong.append(f"no result: the last status was '{answered[-1].phase if answered else 'none'}'")
+    return Check(name, not wrong, "; ".join(wrong[:5]), "G15")
 
 
 def show_blocks(text):

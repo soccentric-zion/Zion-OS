@@ -307,12 +307,17 @@ make test-update kv260 OLD_IMAGE_DIR=<older image> TEST_UPDATE_ARGS="--cases upd
 | `corrupt` | one wrong byte, or a package that breaks while slot B is written: the install fails with a reason, the running slot stays |
 | `update` | trial start, health PASS, confirmed by itself; account, setting, identity, pairing kept |
 
-During each install the status of the update page is asked for once a second; an
-answer over 5 s, or one without a status, is a fault. `--trace` in
-`TEST_UPDATE_ARGS` records whether the update services wait for the card or for a CPU.
-It also counts the CPU time of each CPU and process. Under heavy card writes QEMU stops
-its emulated CPUs for much of the time; a slow answer in the emulator alone does not
-show that a board is slow.
+During each install the status of the update page is asked for once a second.
+`<case>.status_answers` judges the time: an answer over 5 s, or one without a status, is a
+fault when the device's kernel counted at least 90 % of the CPU time around it. When more
+is missing, QEMU had stopped its emulated CPUs, as it often does under heavy card writes.
+The result is then `not judged: the emulator froze the CPUs for N %`: not a pass, a real
+board has to show it. In `report.json` such a check has `"ok": null, "result": "not judged"`
+and its name is in `not_judged`; in `report.xml` it is `skipped`; it does not change
+`passed` or the exit status. `<case>.status_kept` fails in any case when no status comes for
+60 s, the progress goes back or is forgotten, or the install ends without a result.
+`--trace` in `TEST_UPDATE_ARGS` records whether the update services wait for the card or
+for a CPU, and counts the CPU time of each CPU and process.
 With one image only, `--new-version X.Y.Z` gives the packages a higher version.
 
 The new image needs a higher `ZION_VERSION` than the old one. Scratch copies get

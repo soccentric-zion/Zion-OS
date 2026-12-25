@@ -238,5 +238,65 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(5, len([c for c in judge.same_device(a, judge.Report(b), "zion-1") if not c.ok]))
 
 
+# The "cpu" line of /proc/stat (uptime, sum of the counters) and the slow answers (asked,
+# took, answered) of a real install in the emulator, where QEMU stopped its CPUs often.
+FROZEN_CPU = [judge.Cpu(up, 4, ticks) for up, ticks in (
+    (87.69, 29602), (111.37, 35168), (150.38, 43116), (170.87, 49908), (191.88, 55514), (215.92, 59723),
+    (243.85, 61853), (273.66, 67198), (295.08, 72032), (336.56, 74769))]
+FROZEN_SLOW = [(230.8, 8.1, True), (253.3, 7.6, True), (303.9, 5.9, True), (325.5, 6.1, True)]
+
+
+def poll(asked, took=0.2, answered=True, phase="writing-rootfs", percent=10):
+    return judge.Poll(asked, took, answered, phase, percent)
+
+
+class StatusAnswers(unittest.TestCase):
+    def answers(self, polls, cpu):
+        return judge.status_answers("x", polls, cpu, 5)
+
+    def test_quick_answers_pass(self):
+        self.assertEqual("ok", self.answers([poll(100, 4.9), poll(230)], FROZEN_CPU).result)
+
+    def test_frozen_cpus_are_not_judged(self):
+        c = self.answers([poll(100)] + [poll(*s) for s in FROZEN_SLOW], FROZEN_CPU)
+        self.assertEqual("not judged", c.result)
+        self.assertFalse(c.ok)
+        self.assertRegex(c.reason, r"^not judged: the emulator froze the CPUs for 55 to 84 % .* 4 slow or missing answers of 5 \(slowest 8\.1 s")
+        one = self.answers([poll(230.8, 0.1, False)], FROZEN_CPU)
+        self.assertRegex(one.reason, r"froze the CPUs for 81 % .*1 without a status")
+
+    def test_slow_with_running_cpus_is_a_fault(self):
+        # The same answers, while the kernel counted 90 % and more of the time.
+        ran = [judge.Cpu(c.uptime, 4, c.uptime * 400 * 0.91) for c in FROZEN_CPU]
+        for p in (poll(230.8, 8.1), poll(230.8, 0.1, False)):
+            c = self.answers([p], ran)
+            self.assertEqual("fail", c.result)
+            self.assertIn("91% of the CPU time counted", c.reason)
+        # One real fault is not hidden by frozen CPUs at another time.
+        mixed = FROZEN_CPU[:7] + [judge.Cpu(273.66, 4, 61853 + 11900)]
+        self.assertEqual("fail", self.answers([poll(230.8, 8.1), poll(253.3, 7.6)], mixed).result)
+
+    def test_without_snapshots_it_is_a_fault(self):
+        for cpu in ([], FROZEN_CPU[:5], FROZEN_CPU[6:]):
+            self.assertEqual("fail", self.answers([poll(230.8, 8.1)], cpu).result)
+        self.assertEqual("fail", self.answers([], FROZEN_CPU).result)
+
+    def test_result_is_kept(self):
+        end = poll(300, phase="awaiting-reboot", percent=100)
+        good = [poll(1, phase="idle", percent=0), poll(2, phase="preparing", percent=0), poll(3), poll(4, 50, False), poll(55, 8),
+                poll(70, phase="finalizing", percent=80)]
+        self.assertEqual("ok", judge.status_kept("x", good + [end]).result)
+        self.assertEqual("ok", judge.status_kept("x", good + [poll(300, phase="failed", percent=0)]).result)
+        for polls, why in (([*good], "no result"), ([*good, poll(80, 61), end], "no status for 61 s|went back"),
+                           ([poll(3), poll(4, 6, False), poll(11, 6, False), poll(60, 6), end], "no status for 62 s"),
+                           ([poll(3), poll(4, phase="idle", percent=0), end], "forgotten"),
+                           ([poll(3), poll(4, percent=5), end], "went back"),
+                           ([poll(3), poll(4, phase="preparing"), end], "went back"),
+                           ([poll(3, 5, False)], "no result"), ([], "no result")):
+            c = judge.status_kept("x", polls)
+            self.assertEqual("fail", c.result)
+            self.assertRegex(c.reason, why)
+
+
 if __name__ == "__main__":
     unittest.main()

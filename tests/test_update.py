@@ -1,5 +1,6 @@
 """Tests for the parts of scripts/test-update.py that need no emulator."""
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,27 +70,37 @@ class UpdateTest(unittest.TestCase):
         self.assertFalse(self.untouched(a | {"health": "trial"}, slot("b")))
         self.assertFalse(self.untouched())
 
-    def written(self, slowest, missed):
-        t = object.__new__(update.Test)
-        t.checks, t.t0, t.entry = [], 0, {"notes": []}
-        t.lab = type("Lab", (), {"args": type("Args", (), {"install_timeout": 1, "poll": 1})})
+    def device(self, lines):
+        """A device whose console and answers are given; host time 1000 is uptime 0."""
+        d = object.__new__(update.Device)
+        d.cpu = [(1000 + float(m[1]) + late, update.judge.Cpu(float(m[1]), int(m[2]), sum(map(int, m[3].split()))))
+                 for m, late in zip(update.CPU_LINE.finditer(lines), (3, 0, 1))]
+        d.kernel_t0, d.t0 = 990, 0
+        return d
 
-        class Device:
-            slow, t0, kernel_t0 = [], 0, None
+    def test_answers_use_the_clock_of_the_device(self):
+        line = b"ZION-CPU %d.00 4 %d 0 0 0 0 0 0 0 end\r\n"
+        d = self.device(line % (10, 0) + b"[   11.0] noise\r\n" + line % (20, 3990) + line % (30, 5990))
+        self.assertEqual(3, len(d.cpu))
+        self.assertEqual(12, d.uptime(1012))
+        end = (1029, 0.1, True, "awaiting-reboot", 100)
+        for asked, result in ((1011, "fail"), (1021, "not judged")):
+            d.polls = [(asked, 7, True, "writing-rootfs", 10), end]
+            self.assertEqual([result, "ok"], [c.result for c in d.answers("x")])
 
-            def wait_status(self, test, seconds, every=1.0):
-                self.slowest, self.missed = slowest, missed
-                s = {"phase": "awaiting-reboot", "detail": "", "slots": {}}
-                return test(s), s
-
-        t.device = Device()
-        t.written("x")
-        return t.checks[0].ok
-
-    def test_slow_or_missing_status_is_a_fault(self):
-        self.assertTrue(self.written(4.9, 0))
-        self.assertFalse(self.written(5.1, 0))
-        self.assertFalse(self.written(1.0, 1))
+    def test_report_names_what_was_not_judged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = type("Args", (), {"debug_mask": [], "board": "kv260", "image": "x", "seed": 1})
+            run = update.test_boot.Run(type("Lab", (), {"args": args, "image_dir": tmp, "work": Path(tmp)}))
+            checks = [update.judge.Check("a", True, "", ""), update.judge.Check("b", None, "not judged: x", "G15")]
+            run.boots = [{"name": "n", "title": "t", "seconds": 1, "checks": checks}]
+            self.assertEqual(0, run.write())
+            doc = json.loads((Path(tmp) / "report.json").read_text())
+            self.assertEqual((True, 0, ["b"], []), (doc["passed"], doc["failed_checks"], doc["not_judged"], doc["gaps"]))
+            self.assertEqual([(True, "ok"), (None, "not judged")], [(c["ok"], c["result"]) for c in doc["boots"][0]["checks"]])
+            xml = (Path(tmp) / "report.xml").read_text()
+            self.assertIn('<skipped message="not judged: x"', xml)
+            self.assertNotIn("<failure", xml)
 
 
 if __name__ == "__main__":

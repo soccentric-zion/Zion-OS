@@ -8,7 +8,8 @@
 # Each probe writes report-<n>/<name> (output) and report-<n>/<name>.rc.
 
 D=/zion-boottest
-# Written by the harness: MAX_WAIT, SETTLE, ACTIONS, BOOT, and OPERATOR_WAIT if not 240 s
+# Written by the harness: MAX_WAIT, SETTLE, ACTIONS, BOOT, and OPERATOR_WAIT if not 240 s,
+# CPU_LINES=1, TRACE
 . "$D/plan"
 
 n=1
@@ -110,6 +111,17 @@ psh debug_tools 'for t in gdbserver perf valgrind trace-cmd; do command -v $t; d
 # The harness now uses the web interface from outside (client.py). It answers
 # "done <token>" on port 7777 of the emulated gateway when it is finished.
 name0=$(cat /proc/sys/kernel/hostname)
+if [ -n "${CPU_LINES:-}" ]; then
+    # test-update: is the device slow, or does the emulator stop its CPUs? To the console,
+    # because the harness needs it at once and after a power cut. No new process per line.
+    bash -c 'n=$(grep -c "^cpu[0-9]" /proc/stat); exec 3<> <(:)
+        while :; do
+            read -r _ a b c d e f g h _ < /proc/stat; read -r up _ < /proc/uptime
+            echo "ZION-CPU $up $n $a $b $c $d $e $f $g $h end" > /dev/console
+            read -rt 2 -u 3
+        done' 2>/dev/null &
+    cpu_lines=$!
+fi
 if [ "${TRACE:-0}" != 0 ]; then
     # test-update --trace: who uses the CPUs, and what the threads of the update chain
     # wait for. In memory until the end, so that the trace does not wait for the card itself.
@@ -159,6 +171,7 @@ until [ "$(timeout 5 bash -c 'read -r l < /dev/tcp/10.0.2.2/7777; echo "$l"' 2>/
     sleep 2; t=$((t + 2))
 done
 echo $t > "$O/operator_wait"
+[ -z "${cpu_lines:-}" ] || kill $cpu_lines
 [ -z "${trace:-}" ] || { kill $trace; cat /run/zion-boottest-trace /run/zion-boottest-kmsg > "$O/trace"; }
 p setup_code_after ls /pst/webconfig/setup-code
 
